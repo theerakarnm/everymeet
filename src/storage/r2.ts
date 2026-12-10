@@ -3,26 +3,40 @@ import { pipeline } from "node:stream/promises";
 import type { Readable } from "node:stream";
 import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { config } from "../config.js";
+import { config, type Config } from "../config.js";
+
+type StorageConfig = Pick<
+  Config,
+  "STORAGE_ENDPOINT" | "STORAGE_REGION" | "STORAGE_ACCESS_KEY_ID" | "STORAGE_SECRET_ACCESS_KEY" | "STORAGE_FORCE_PATH_STYLE"
+>;
+
+export type S3ClientSettings = {
+  region: string;
+  endpoint: string;
+  forcePathStyle: boolean;
+  credentials: { accessKeyId: string; secretAccessKey: string };
+};
+
+/** S3Client settings for any S3-compatible store (R2, AWS S3, MinIO). */
+export function s3ClientSettings(c: StorageConfig): S3ClientSettings {
+  return {
+    region: c.STORAGE_REGION,
+    endpoint: c.STORAGE_ENDPOINT,
+    forcePathStyle: c.STORAGE_FORCE_PATH_STYLE,
+    credentials: { accessKeyId: c.STORAGE_ACCESS_KEY_ID, secretAccessKey: c.STORAGE_SECRET_ACCESS_KEY },
+  };
+}
 
 let client: S3Client | undefined;
 
 function s3(): S3Client {
-  if (!client) {
-    const c = config();
-    client = new S3Client({
-      region: "auto",
-      endpoint: `https://${c.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
-      credentials: { accessKeyId: c.R2_ACCESS_KEY_ID, secretAccessKey: c.R2_SECRET_ACCESS_KEY },
-    });
-  }
-  return client;
+  return (client ??= new S3Client(s3ClientSettings(config())));
 }
 
 export async function putFile(key: string, path: string, contentType: string): Promise<void> {
   await s3().send(
     new PutObjectCommand({
-      Bucket: config().R2_BUCKET,
+      Bucket: config().STORAGE_BUCKET,
       Key: key,
       Body: createReadStream(path),
       ContentLength: statSync(path).size,
@@ -32,12 +46,12 @@ export async function putFile(key: string, path: string, contentType: string): P
 }
 
 export async function putText(key: string, body: string, contentType = "text/plain; charset=utf-8") {
-  await s3().send(new PutObjectCommand({ Bucket: config().R2_BUCKET, Key: key, Body: body, ContentType: contentType }));
+  await s3().send(new PutObjectCommand({ Bucket: config().STORAGE_BUCKET, Key: key, Body: body, ContentType: contentType }));
 }
 
 export async function getText(key: string): Promise<string | undefined> {
   try {
-    const res = await s3().send(new GetObjectCommand({ Bucket: config().R2_BUCKET, Key: key }));
+    const res = await s3().send(new GetObjectCommand({ Bucket: config().STORAGE_BUCKET, Key: key }));
     return await res.Body?.transformToString("utf-8");
   } catch (err: any) {
     if (err?.name === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404) return undefined;
@@ -46,7 +60,7 @@ export async function getText(key: string): Promise<string | undefined> {
 }
 
 export async function downloadTo(key: string, path: string): Promise<void> {
-  const res = await s3().send(new GetObjectCommand({ Bucket: config().R2_BUCKET, Key: key }));
+  const res = await s3().send(new GetObjectCommand({ Bucket: config().STORAGE_BUCKET, Key: key }));
   await pipeline(res.Body as Readable, createWriteStream(path));
 }
 
@@ -55,7 +69,7 @@ export function presign(key: string, downloadName?: string, seconds = 600): Prom
   return getSignedUrl(
     s3(),
     new GetObjectCommand({
-      Bucket: config().R2_BUCKET,
+      Bucket: config().STORAGE_BUCKET,
       Key: key,
       ResponseContentDisposition: downloadName
         ? `attachment; filename*=UTF-8''${encodeURIComponent(downloadName)}`
@@ -68,7 +82,7 @@ export function presign(key: string, downloadName?: string, seconds = 600): Prom
 /** One page of keys under `prefix` in key order; pass the returned cursor to continue. */
 export async function listKeys(prefix: string, limit: number, cursor?: string): Promise<{ keys: string[]; cursor?: string }> {
   const res = await s3().send(
-    new ListObjectsV2Command({ Bucket: config().R2_BUCKET, Prefix: prefix, MaxKeys: limit, ContinuationToken: cursor }),
+    new ListObjectsV2Command({ Bucket: config().STORAGE_BUCKET, Prefix: prefix, MaxKeys: limit, ContinuationToken: cursor }),
   );
   return {
     keys: (res.Contents ?? []).map((o) => o.Key).filter((k): k is string => !!k),
