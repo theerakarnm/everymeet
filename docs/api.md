@@ -80,6 +80,7 @@ Fields without a value are left out.
 | `playbackUrl` | string | The PIN-protected playback page, once `state` is `done`. |
 | `summaryShort` | string | The short Thai summary in Markdown, in `GET /recordings/{id}` and `minutes.ready` once `done`. |
 | `error` | string | What went wrong, once `state` is `failed`. |
+| `usage` | object or null | What the recording used; see The usage object. Always present; `null` on recordings made before usage was metered. |
 
 `state` moves forward in this order: `starting`, `joining`, `waiting`, `recording`, `processing`, then `done` or `failed`.
 `starting` means the recorder is starting, `joining` that the bot is joining the call, `waiting` that it waits to be let in or for someone to join, and `recording` that audio is being captured.
@@ -91,6 +92,37 @@ A recording can go to `failed` from any state, for example when the bot was neve
 `endReason` is free Thai text for people; for an email-mode recording stopped on the `/meet` page it names the address that pressed stop.
 
 A Recording never includes the PIN, the transcript, the full summary, links to the audio, or the recipient addresses.
+
+## The usage object
+
+`usage` tells what one recording used, for billing and cost accounting.
+A `null` field means the value is not known, either not yet or not at all.
+While a recording is processing, `GET /recordings/{id}` and the list show the counters so far.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `recordedSeconds` | number or null | Length of the recorded audio in seconds; `null` until the recorder reported the end with audio. |
+| `speechSeconds` | number or null | Seconds in which anyone spoke (overlapping speech counts once); `null` until processing found them. |
+| `participants` | null | Always `null` for now: the recorder does not report how many people took part. |
+| `recorderSeconds` | number | Seconds from the start request until the recorder reported the end; left out until then. |
+| `storageBytes` | number or null | Bytes stored for the recording when processing ended; `null` until then. It leaves out the last rewrites of the recording's own state file, so it can be off by a few KB. |
+| `transcription.calls` | number | Transcription answers received, fallback model answers included; refused requests do not count. |
+| `transcription.audioSeconds` | number | Seconds of audio sent in those calls. |
+| `transcription.costUsd` | number or null | Their cost in USD. |
+| `summary.calls` | number | Summary answers received, fallback model answers and empty answers included. |
+| `summary.inputTokens` | number | Input tokens of those calls, as the provider reported them. |
+| `summary.outputTokens` | number | Output tokens of those calls, as the provider reported them. |
+| `summary.costUsd` | number or null | Their cost in USD. |
+| `totalCostUsd` | number or null | `transcription.costUsd` plus `summary.costUsd`; `null` when either is `null`. |
+
+Costs come only from the cost that OpenRouter returns with each answer; the engine has no price table.
+A cost is `null` when any counted answer came without a cost, so a bill never rests on a silent zero.
+No calls cost `0`, not `null`.
+Seconds have at most 3 decimals and costs at most 6.
+
+When processing is retried (after an engine restart, or a new run of a failed recording), the counters of the last attempt replace those of the earlier one.
+The spend of the earlier, unfinished attempt is dropped, so model cost can be under-counted for such a recording.
+`recorderSeconds` is kept across retries.
 
 ## POST /recordings
 
@@ -168,6 +200,52 @@ Lists the recordings of one owner, newest first.
 The answer is `{ "items": [Recording, ...], "nextCursor": "<cursor>" }`; pass `nextCursor` as `cursor` for the next page, and when it is missing there are no more pages.
 A recording whose entry in the owner list could not be written at the start is still reachable by id but missing here.
 
+## GET /usage?ownerId=&from=&to=
+
+Sums the usage of one owner's recordings, for this client only.
+
+| Parameter | Required | Meaning |
+| --- | --- | --- |
+| `ownerId` | yes | The owner, with the same pattern as in `POST /recordings`. |
+| `from` | yes | Start of the window, an ISO 8601 instant with a time zone, for example `2026-12-01T00:00:00Z`; included. |
+| `to` | yes | End of the window, in the same form; not included. |
+
+`from` must be before `to`, and the window may be at most 366 days long.
+A missing or invalid parameter, or a window that breaks these rules, answers 400 `invalid_request`.
+
+A recording counts when its `state` is `done` or `failed` and its `endedAt` is in the window `[from, to)`: `from` is included, `to` is not.
+A recording that is still recording or processing is not final yet and does not count; ask again after it ends.
+A recording made before usage was metered counts in `count` and `unknownCostCount` and adds nothing else.
+
+Response `200`:
+
+```json
+{
+  "ownerId": "team-1",
+  "from": "2026-12-01T00:00:00.000Z",
+  "to": "2027-01-01T00:00:00.000Z",
+  "count": 3,
+  "recordedSeconds": 2400,
+  "minutes": 40,
+  "hours": 0.6667,
+  "speechSeconds": 1200.5,
+  "storageBytes": 5000000,
+  "knownCostUsd": 0.35,
+  "unknownCostCount": 1,
+  "transcriptionCostUsd": 0.3,
+  "summaryCostUsd": 0.05
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `count` | Recordings that count. |
+| `recordedSeconds`, `speechSeconds`, `storageBytes` | Sums of the recordings' `usage` fields; an unknown value adds 0. |
+| `minutes`, `hours` | `recordedSeconds` in minutes and hours, at most 4 decimals. |
+| `knownCostUsd` | Sum of `totalCostUsd` over the recordings whose total cost is known; not the full bill while `unknownCostCount` is above 0. |
+| `unknownCostCount` | Recordings whose total cost is not known; they are not in `knownCostUsd`. |
+| `transcriptionCostUsd`, `summaryCostUsd` | Sums of `transcription.costUsd` and `summary.costUsd` where known. |
+
 ## POST /recordings/{id}/pin
 
 Makes a new PIN for the playback page and answers `200 { "pin": "123456", "playbackUrl": "https://meet.example.com/m/<id>" }`.
@@ -186,6 +264,15 @@ Recordings started over the API report what happened by webhook when a webhook U
 | `recording.ended` | Audio capture ended and processing starts. |
 | `recording.failed` | Nothing was recorded, or processing failed; `data.error` says why. |
 | `minutes.ready` | The minutes are ready; `data.summaryShort` holds the short summary. |
+
+The `usage` field of `data` depends on the type:
+
+| Type | `usage` |
+| --- | --- |
+| `recording.notice_failed` | `null`. |
+| `recording.ended` | Only `recordedSeconds`, `participants`, and `recorderSeconds`; the model spend and storage are not final yet. |
+| `recording.failed` | The full usage object, with what was spent until the failure. |
+| `minutes.ready` | The full usage object. |
 
 Each delivery is a `POST` with this body:
 

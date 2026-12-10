@@ -1,6 +1,6 @@
 import { readFileSync, rmSync } from "node:fs";
 import { emitWebhook } from "../api/events.js";
-import { config, MEET_ADMIT_TIMEOUT_MS, SAMPLE_RATE, SEGMENT_SAMPLES } from "../config.js";
+import { config, MEET_ADMIT_TIMEOUT_MS, MEET_MAX_DURATION_LIMIT_MIN, SAMPLE_RATE, SEGMENT_SAMPLES } from "../config.js";
 import { consentMissingMail, describeMeetEnd, notRecordedMail, type Mail } from "../email/messages.js";
 import { sendEmail } from "../email/send.js";
 import { emailStarter, meetingDir, saveEverywhere, saveLocal, type MeetInfo, type MeetManifest } from "../storage/manifest.js";
@@ -18,6 +18,8 @@ const TICK_MS = 5_000;
  * own hard deadline (admit timeout + max duration + 10 min), when the recorder must have ended.
  */
 export const GIVE_UP_GRACE_MS = 60 * 60_000;
+/** The latest a Google Meet recording can end after its start request, whatever MEET_MAX_DURATION_MIN was then. */
+export const LONGEST_MEET_MS = MEET_ADMIT_TIMEOUT_MS + MEET_MAX_DURATION_LIMIT_MIN * 60_000 + GIVE_UP_GRACE_MS + TICK_MS;
 export const MEET_SPEAKER_NAME = "เสียงรวมจาก Google Meet";
 
 type OnFinished = (manifest: MeetManifest) => void;

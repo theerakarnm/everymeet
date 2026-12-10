@@ -18,4 +18,9 @@ export const keys = {
   ownerIndex: (client: string, ownerId: string, startedAt: number, id: string) =>
     `api/${client}/${ownerId}/${String(9_999_999_999_999 - startedAt).padStart(13, "0")}-${id}`,
   ownerPrefix: (client: string, ownerId: string) => `api/${client}/${ownerId}/`,
+  /** The start time and recording id back out of an ownerIndex key. */
+  ownerIndexEntry: (key: string) => {
+    const name = key.slice(key.lastIndexOf("/") + 1);
+    return { startedAt: 9_999_999_999_999 - Number(name.slice(0, 13)), id: name.slice(14) };
+  },
 };
