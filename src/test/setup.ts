@@ -45,6 +45,15 @@ Object.assign(process.env, {
 export const r2 = new Map<string, Buffer>();
 export const r2Text = (key: string) => r2.get(key)?.toString("utf8");
 
+/** One page of the in-memory bucket in key order; the cursor is the index of the next key. */
+function listPage(prefix: string, limit: number, cursor?: string) {
+  const all = [...r2.keys()].filter((k) => k.startsWith(prefix)).sort();
+  const from = cursor ? Number(cursor) : 0;
+  const next = from + limit;
+  const objects = all.slice(from, next).map((key) => ({ key, size: r2.get(key)!.length }));
+  return { objects, cursor: next < all.length ? String(next) : undefined };
+}
+
 /** Replaces the R2 client with an in-memory bucket. Call before importing code that uses it. */
 export function mockR2(opts: { failPuts?: () => boolean } = {}): void {
   const put = (key: string, body: Buffer) => {
@@ -63,11 +72,10 @@ export function mockR2(opts: { failPuts?: () => boolean } = {}): void {
       },
       presign: async (key: string) => `https://r2.example.com/${key}?X-Amz-Signature=test`,
       listKeys: async (prefix: string, limit: number, cursor?: string) => {
-        const all = [...r2.keys()].filter((k) => k.startsWith(prefix)).sort();
-        const from = cursor ? Number(cursor) : 0;
-        const next = from + limit;
-        return { keys: all.slice(from, next), cursor: next < all.length ? String(next) : undefined };
+        const page = listPage(prefix, limit, cursor);
+        return { keys: page.objects.map((o) => o.key), cursor: page.cursor };
       },
+      listObjects: async (prefix: string, limit: number, cursor?: string) => listPage(prefix, limit, cursor),
     },
   });
 }

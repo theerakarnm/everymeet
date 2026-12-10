@@ -1,0 +1,96 @@
+import { SAMPLE_RATE } from "../config.js";
+import type { Utterance } from "../storage/manifest.js";
+
+/** Model spend of one processing run; costUsd null means at least one counted call reported no cost. */
+export interface ProcessingUsage {
+  transcription: { calls: number; audioSeconds: number; costUsd: number | null };
+  summary: { calls: number; inputTokens: number; outputTokens: number; costUsd: number | null };
+}
+
+/** What one recording used: time, storage and model spend. Time fields are absent until known. */
+export interface UsageCounters extends ProcessingUsage {
+  recordedSeconds?: number;
+  speechSeconds?: number;
+  /** Wall time from the start request until the recorder reported the end. */
+  recorderSeconds?: number;
+  storageBytes?: number;
+}
+
+/** One model response received, as the provider reported it. */
+export interface UsageMeter {
+  onTranscription(call: { audioSeconds: number; costUsd?: number }): void;
+  onSummary(call: { inputTokens: number; outputTokens: number; costUsd?: number }): void;
+}
+
+export const emptyProcessingUsage = (): ProcessingUsage => ({
+  transcription: { calls: 0, audioSeconds: 0, costUsd: 0 },
+  summary: { calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 },
+});
+
+/** Once any counted call lacked a cost the sum is unknown, so a bill never rests on a silent zero. */
+export const addCost = (current: number | null, callCost: number | undefined): number | null =>
+  current === null || callCost === undefined ? null : current + callCost;
+
+export const totalCostUsd = (usage: ProcessingUsage): number | null =>
+  usage.transcription.costUsd === null || usage.summary.costUsd === null
+    ? null
+    : usage.transcription.costUsd + usage.summary.costUsd;
+
+/** A new processing run: model counters start at zero, the recorder's run time is kept. */
+export const restartProcessingUsage = (previous: UsageCounters | undefined, recordedSeconds: number): UsageCounters => ({
+  ...emptyProcessingUsage(),
+  recorderSeconds: previous?.recorderSeconds,
+  recordedSeconds,
+});
+
+/** A meter that adds every reported response to `usage`. */
+export function meterInto(usage: ProcessingUsage): UsageMeter {
+  return {
+    onTranscription(call) {
+      const t = usage.transcription;
+      t.calls++;
+      t.audioSeconds += call.audioSeconds;
+      t.costUsd = addCost(t.costUsd, call.costUsd);
+    },
+    onSummary(call) {
+      const s = usage.summary;
+      s.calls++;
+      s.inputTokens += call.inputTokens;
+      s.outputTokens += call.outputTokens;
+      s.costUsd = addCost(s.costUsd, call.costUsd);
+    },
+  };
+}
+
+/** Seconds in which anyone spoke; overlapping speech counts once. */
+export function speechSecondsOf(utterances: readonly Utterance[]): number {
+  const sorted = [...utterances].sort((a, b) => a.start - b.start);
+  let samples = 0;
+  let coveredUntil = -Infinity;
+  for (const u of sorted) {
+    const from = Math.max(u.start, coveredUntil);
+    if (u.end > from) samples += u.end - from;
+    coveredUntil = Math.max(coveredUntil, u.end);
+  }
+  return samples / SAMPLE_RATE;
+}
+
+export interface StoredObject {
+  key: string;
+  size: number;
+}
+
+/** One page of objects under a prefix; pass the returned cursor to continue. */
+export type ObjectLister = (prefix: string, limit: number, cursor?: string) => Promise<{ objects: StoredObject[]; cursor?: string }>;
+
+/** Total bytes stored under `prefix`, paging through the listing. */
+export async function prefixBytes(list: ObjectLister, prefix: string, pageSize = 1000): Promise<number> {
+  let bytes = 0;
+  let cursor: string | undefined;
+  do {
+    const page = await list(prefix, pageSize, cursor);
+    for (const o of page.objects) bytes += o.size;
+    cursor = page.cursor;
+  } while (cursor);
+  return bytes;
+}

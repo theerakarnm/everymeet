@@ -1,6 +1,8 @@
+import { z } from "zod";
 import { config } from "../config.js";
 import { sleep } from "../util/time.js";
 import { logger } from "../util/log.js";
+import type { UsageMeter } from "./usage.js";
 
 const log = logger("openrouter");
 const BASE = "https://openrouter.ai/api/v1";
@@ -49,6 +51,17 @@ async function post(path: string, body: unknown, timeoutMs: number): Promise<any
   return JSON.parse(text);
 }
 
+const reported = z.number().optional().catch(undefined);
+/** OpenRouter usage accounting; a field that is missing or not a finite number counts as not reported. */
+const ResponseUsage = z
+  .object({ usage: z.object({ cost: reported, prompt_tokens: reported, completion_tokens: reported }).catch({}) })
+  .catch({ usage: {} });
+
+const reportedUsage = (json: unknown) => ResponseUsage.parse(json).usage;
+
+/** Asks OpenRouter to return the cost and token counts of each request. */
+const USAGE_ACCOUNTING = { usage: { include: true } };
+
 export interface SttSegment {
   start: number;
   end: number;
@@ -62,7 +75,7 @@ export interface SttResult {
   segments?: SttSegment[];
 }
 
-async function sttOnce(model: string, wavBase64: string): Promise<SttResult> {
+async function sttOnce(model: string, wavBase64: string, audioSeconds: number, meter: UsageMeter): Promise<SttResult> {
   const request = (verbose: boolean) =>
     withRetry(`stt ${model}`, () =>
       post(
@@ -70,6 +83,7 @@ async function sttOnce(model: string, wavBase64: string): Promise<SttResult> {
         {
           model,
           input_audio: { data: wavBase64, format: "wav" },
+          ...USAGE_ACCOUNTING,
           ...(verbose ? { response_format: "verbose_json", timestamp_granularities: ["segment"] } : {}),
         },
         180_000,
@@ -83,6 +97,7 @@ async function sttOnce(model: string, wavBase64: string): Promise<SttResult> {
     if (err instanceof HttpError && err.status === 400) json = await request(false);
     else throw err;
   }
+  meter.onTranscription({ audioSeconds, costUsd: reportedUsage(json).cost });
   const segments = Array.isArray(json.segments)
     ? (json.segments as any[])
         .filter((s) => typeof s?.start === "number" && typeof s?.text === "string")
@@ -91,14 +106,14 @@ async function sttOnce(model: string, wavBase64: string): Promise<SttResult> {
   return { model, text: String(json.text ?? ""), segments: segments?.length ? segments : undefined };
 }
 
-/** Transcribe a WAV clip with the primary model, falling back to the second one. */
-export async function transcribe(wav: Buffer): Promise<SttResult> {
+/** Transcribe a WAV clip of `audioSeconds` with the primary model, falling back to the second one. Every response received goes to `meter`. */
+export async function transcribe(wav: Buffer, audioSeconds: number, meter: UsageMeter): Promise<SttResult> {
   const c = config();
   const data = wav.toString("base64");
   const errors: string[] = [];
   for (const model of [c.TRANSCRIBE_MODEL_PRIMARY, c.TRANSCRIBE_MODEL_FALLBACK]) {
     try {
-      return await sttOnce(model, data);
+      return await sttOnce(model, data, audioSeconds, meter);
     } catch (err) {
       errors.push(`${model}: ${(err as Error).message}`);
       log.warn(`transcription with ${model} failed`, err);
@@ -112,15 +127,18 @@ export interface ChatMessage {
   content: string;
 }
 
-/** Chat completion with the primary summary model, falling back to the second one. */
-export async function chat(messages: ChatMessage[], maxTokens: number): Promise<{ model: string; text: string }> {
+/** Chat completion with the primary summary model, falling back to the second one. Every response received goes to `meter`. */
+export async function chat(messages: ChatMessage[], maxTokens: number, meter: UsageMeter): Promise<{ model: string; text: string }> {
   const c = config();
   const errors: string[] = [];
   for (const model of [c.SUMMARY_MODEL_PRIMARY, c.SUMMARY_MODEL_FALLBACK]) {
     try {
       const json = await withRetry(`chat ${model}`, () =>
-        post("/chat/completions", { model, messages, max_tokens: maxTokens }, 600_000),
+        post("/chat/completions", { model, messages, max_tokens: maxTokens, ...USAGE_ACCOUNTING }, 600_000),
       );
+      const usage = reportedUsage(json);
+      // Counted before the empty check: an empty answer is still billed.
+      meter.onSummary({ inputTokens: usage.prompt_tokens ?? 0, outputTokens: usage.completion_tokens ?? 0, costUsd: usage.cost });
       const text = json?.choices?.[0]?.message?.content;
       if (typeof text !== "string" || !text.trim()) throw new Error("empty response");
       return { model, text: text.trim() };

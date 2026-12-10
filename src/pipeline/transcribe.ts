@@ -8,6 +8,7 @@ import { logger } from "../util/log.js";
 import { buildTurns, mergeLines, packChunks, toSessionSample, type Chunk, type Line } from "./plan.js";
 import { transcribe } from "./openrouter.js";
 import { totalSamples } from "./assemble.js";
+import type { UsageMeter } from "./usage.js";
 
 const log = logger("transcribe");
 const FAILED_MARK = "[ถอดเสียงช่วงนี้ไม่สำเร็จ]";
@@ -34,7 +35,7 @@ export interface TranscriptResult {
 }
 
 /** Transcribe every speaker's own track, then interleave by time into one transcript. */
-export async function transcribeMeeting(m: Manifest, rawTracks: Record<string, string>): Promise<TranscriptResult> {
+export async function transcribeMeeting(m: Manifest, rawTracks: Record<string, string>, meter: UsageMeter): Promise<TranscriptResult> {
   const limit = pLimit(config().TRANSCRIBE_CONCURRENCY);
   const jobs: Promise<Line[]>[] = [];
   const models = new Set<string>();
@@ -48,7 +49,7 @@ export async function transcribeMeeting(m: Manifest, rawTracks: Record<string, s
       jobs.push(
         limit(async () => {
           try {
-            const res = await transcribe(readChunkAudio(raw, chunk));
+            const res = await transcribe(readChunkAudio(raw, chunk), chunk.length / SAMPLE_RATE, meter);
             models.add(res.model);
             if (res.segments) {
               return res.segments.map((s) => ({

@@ -2,6 +2,8 @@
  * R2 object keys. Kept free of imports so the meet-recorder Worker (meet/worker) can bundle it too.
  */
 export const keys = {
+  /** Every object of one recording sits under this prefix. */
+  meetingPrefix: (id: string) => `meetings/${id}/`,
   manifest: (id: string) => `meetings/${id}/manifest.json`,
   segment: (id: string, userId: string, index: number) =>
     `meetings/${id}/segments/${userId}/${String(index).padStart(4, "0")}.flac`,

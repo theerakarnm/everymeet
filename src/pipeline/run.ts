@@ -6,7 +6,7 @@ import { sendEmail } from "../email/send.js";
 import { minutesMail, processingFailedMail } from "../email/messages.js";
 import { emailStarter, meetingDir, saveEverywhere, saveLocal, unfinishedLocal, type Manifest, type MeetManifest } from "../storage/manifest.js";
 import { keys } from "../storage/keys.js";
-import { putFile, putText } from "../storage/r2.js";
+import { listObjects, putFile, putText } from "../storage/r2.js";
 import { generatePin, hashPin } from "../util/pin.js";
 import { pLimit } from "../util/limit.js";
 import { logger } from "../util/log.js";
@@ -16,6 +16,7 @@ import { buildRawTracks, encodeTracks, mixTracks, totalSamples } from "./assembl
 import { transcribeMeeting } from "./transcribe.js";
 import { fullSummary, shortSummary } from "./summarize.js";
 import { notifyFailure, publishMinutes } from "./publish.js";
+import { meterInto, prefixBytes, restartProcessingUsage, speechSecondsOf } from "./usage.js";
 
 const log = logger("pipeline");
 /** ffmpeg and transcription are heavy; process at most two meetings at once. */
@@ -30,9 +31,13 @@ async function run(client: Client, m: Manifest): Promise<void> {
   log.info(`processing ${m.id}`);
   try {
     m.outputs ??= {};
+    // A retry replaces the spend of the attempt before; recorderSeconds belongs to the recorder and is kept.
+    const usage = (m.usage = restartProcessingUsage(m.usage, totalSamples(m) / SAMPLE_RATE));
+    const meter = meterInto(usage);
 
     // 0. A Google Meet recording is one mixed track without speech marks; find where people spoke.
     if (m.meet) await markMeetSpeech(m);
+    usage.speechSeconds = speechSecondsOf(Object.values(m.participants).flatMap((p) => p.utterances));
 
     // 1. Audio: per-speaker tracks + one mixed file, all to R2.
     const raw = await buildRawTracks(m);
@@ -50,7 +55,7 @@ async function run(client: Client, m: Manifest): Promise<void> {
     await saveEverywhere(m);
 
     // 2. Transcript.
-    const t = await transcribeMeeting(m, raw);
+    const t = await transcribeMeeting(m, raw, meter);
     await putText(keys.transcript(m.id), t.text);
     m.outputs.transcript = keys.transcript(m.id);
     log.info(`${m.id}: ${t.lines.length} lines from ${t.totalChunks} requests (${t.failedChunks} failed) via ${t.modelsUsed.join(", ")}`);
@@ -62,13 +67,16 @@ async function run(client: Client, m: Manifest): Promise<void> {
       full = "# สรุปการประชุม\n\nไม่พบเสียงพูดในการบันทึกนี้";
       short = "ไม่พบเสียงพูดในการบันทึกนี้";
     } else {
-      full = (await fullSummary(m, t.text)).text;
-      short = (await shortSummary(m, full)).text;
+      full = (await fullSummary(m, t.text, meter)).text;
+      short = (await shortSummary(m, full, meter)).text;
     }
     await putText(keys.summaryFull(m.id), full, "text/markdown; charset=utf-8");
     await putText(keys.summaryShort(m.id), short, "text/markdown; charset=utf-8");
     m.outputs.summaryFull = keys.summaryFull(m.id);
     m.outputs.summaryShort = keys.summaryShort(m.id);
+
+    // Before the minutes go out, so a listing error cannot fail a sent meeting; excludes the manifest's last rewrites.
+    usage.storageBytes = await prefixBytes(listObjects, keys.meetingPrefix(m.id));
 
     // 4. PIN, then the minutes: by email for Google Meet, in Discord otherwise. Only the hash is stored.
     const pin = generatePin();

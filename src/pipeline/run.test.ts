@@ -20,6 +20,7 @@ const { TrackWriter } = await import("../recorder/track-writer.js");
 const { SAMPLE_RATE, SEGMENT_SAMPLES } = await import("../config.js");
 const { verifyPin, newSessionId } = await import("../util/pin.js");
 const { pendingWebhooks } = await import("../api/outbox.js");
+const { totalCostUsd } = await import("./usage.js");
 
 const sec = (s: number) => Math.round(s * SAMPLE_RATE);
 const tone = (seconds: number, freq: number) => {
@@ -425,4 +426,122 @@ test("a Google Meet API recording whose processing fails queues recording.failed
   assert.ok(failed.data.error);
   assert.deepEqual(sentEmails.map((e) => e.to), ["alice@planthia.test"]);
   assert.match(sentEmails[0]!.subject, /ประมวลผลบันทึกการประชุมไม่สำเร็จ/);
+});
+
+const STT_ANSWER = { text: "", segments: [{ start: 0.3, end: 3, text: "สวัสดีครับ" }] };
+const FULL_USAGE = { prompt_tokens: 1000, completion_tokens: 200, cost: 0.125 };
+const SHORT_USAGE = { prompt_tokens: 300, completion_tokens: 50, cost: 0.0625 };
+const billedChat = (text: string, usage?: object) => Response.json({ choices: [{ message: { content: text } }], usage });
+
+/** OpenRouter with usage accounting: each answer reports the given usage (none when undefined). */
+function billedOpenRouter(usage: { stt?: object; full?: object; short?: object } = { stt: { cost: 0.25 }, full: FULL_USAGE, short: SHORT_USAGE }) {
+  return mockOpenRouter((call) => {
+    if (call.path === "/audio/transcriptions") return Response.json({ ...STT_ANSWER, usage: usage.stt });
+    return call.body.max_tokens <= 2_000 ? billedChat(SHORT, usage.short) : billedChat(FULL, usage.full);
+  });
+}
+
+/** Model spend after one successful run of a speaking meetRecording() with billedOpenRouter() defaults. */
+const ONE_RUN = {
+  transcription: { calls: 1, audioSeconds: 6.4, costUsd: 0.25 },
+  summary: { calls: 2, inputTokens: 1300, outputTokens: 250, costUsd: 0.1875 },
+};
+
+const bytesUnder = (prefix: string, skip: string) =>
+  [...r2].filter(([k]) => k.startsWith(prefix) && k !== skip).reduce((sum, [, body]) => sum + body.length, 0);
+
+test("a processed Meet recording keeps the reported model spend, its time and its stored bytes in the manifest", async () => {
+  const m = meetRecording();
+  const calls = billedOpenRouter();
+  await processMeeting(discord([]).client, m as any);
+
+  const saved = manifestIn(m.id);
+  assert.equal(saved.status, "done");
+  const { storageBytes, ...usage } = saved.usage;
+  assert.deepEqual(usage, { recordedSeconds: 20, speechSeconds: 5.8, ...ONE_RUN });
+  assert.equal(totalCostUsd(saved.usage), 0.4375);
+  assert.equal(calls.length, 3);
+  assert.ok(calls.every((c) => c.body.usage?.include === true), "every request asks for usage accounting");
+  // Audio, transcript and summaries, plus the manifest as it was before its last rewrites.
+  const files = bytesUnder(keys.meetingPrefix(m.id), keys.manifest(m.id));
+  assert.ok(storageBytes > files && storageBytes < files + r2.get(keys.manifest(m.id))!.length, `${storageBytes} vs ${files}`);
+});
+
+test("a summary answer without a reported cost makes the summary and total cost unknown", async () => {
+  const m = meetRecording();
+  billedOpenRouter({ stt: { cost: 0.25 }, full: { prompt_tokens: 1000, completion_tokens: 200 }, short: SHORT_USAGE });
+  await processMeeting(discord([]).client, m as any);
+
+  const { usage } = manifestIn(m.id);
+  assert.deepEqual(usage.transcription, ONE_RUN.transcription);
+  assert.deepEqual(usage.summary, { calls: 2, inputTokens: 1300, outputTokens: 250, costUsd: null });
+  assert.equal(totalCostUsd(usage), null);
+});
+
+test("a Meet recording where nobody spoke makes no model calls and costs zero", async () => {
+  const m = meetRecording({ silent: true });
+  billedOpenRouter();
+  await processMeeting(discord([]).client, m as any);
+
+  const { usage } = manifestIn(m.id);
+  assert.deepEqual(usage.transcription, { calls: 0, audioSeconds: 0, costUsd: 0 });
+  assert.deepEqual(usage.summary, { calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 });
+  assert.equal(usage.speechSeconds, 0);
+  assert.equal(totalCostUsd(usage), 0);
+});
+
+test("fallback model answers count, and so does a billed empty answer of the primary model, but refused requests do not", async () => {
+  const m = meetRecording();
+  mockOpenRouter((call) => {
+    if (call.path === "/audio/transcriptions") {
+      if (call.body.model === "microsoft/mai-transcribe-2") return new Response("model unavailable", { status: 400 });
+      return Response.json({ ...STT_ANSWER, usage: { cost: 0.25 } });
+    }
+    if (call.body.model === "anthropic/claude-sonnet-5.5") return billedChat(" ", { prompt_tokens: 1000, completion_tokens: 0, cost: 0.03125 });
+    return call.body.max_tokens <= 2_000 ? billedChat(SHORT, SHORT_USAGE) : billedChat(FULL, FULL_USAGE);
+  });
+  await processMeeting(discord([]).client, m as any);
+
+  const saved = manifestIn(m.id);
+  assert.equal(saved.status, "done");
+  assert.deepEqual(saved.usage.transcription, ONE_RUN.transcription);
+  assert.deepEqual(saved.usage.summary, { calls: 4, inputTokens: 3300, outputTokens: 250, costUsd: 0.25 });
+  assert.equal(totalCostUsd(saved.usage), 0.5);
+});
+
+test("a failed run keeps the spend so far, and a retry replaces it instead of adding to it", async () => {
+  const m = meetRecording();
+  mockOpenRouter((call) =>
+    call.path === "/audio/transcriptions"
+      ? Response.json({ ...STT_ANSWER, usage: { cost: 0.25 } })
+      : new Response("bad request", { status: 400 }),
+  );
+  await processMeeting(discord([]).client, m as any);
+  const failed = manifestIn(m.id);
+  assert.equal(failed.status, "failed");
+  assert.deepEqual(failed.usage.transcription, ONE_RUN.transcription);
+  assert.deepEqual(failed.usage.summary, { calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 });
+
+  billedOpenRouter();
+  await processMeeting(discord([]).client, m as any);
+  const saved = manifestIn(m.id);
+  assert.equal(saved.status, "done");
+  const { storageBytes: _, ...usage } = saved.usage;
+  assert.deepEqual(usage, { recordedSeconds: 20, speechSeconds: 5.8, ...ONE_RUN });
+});
+
+test("processing resumed after a crash keeps the recorder's run time and the start request time", async () => {
+  const requestedAt = Date.UTC(2026, 9, 12, 2, 59, 0);
+  const m = { ...meetRecording(), requestedAt, usage: { recorderSeconds: 95, transcription: { calls: 7 } } };
+  saveLocal(m as any);
+  billedOpenRouter();
+  await recoverUnfinished(discord([]).client, "meet");
+  const deadline = performance.now() + 20_000;
+  while (JSON.parse(r2Text(keys.manifest(m.id)) ?? "{}").status !== "done" && performance.now() < deadline) await flush();
+
+  const saved = manifestIn(m.id);
+  assert.equal(saved.status, "done");
+  assert.equal(saved.requestedAt, requestedAt);
+  const { storageBytes: _, ...usage } = saved.usage;
+  assert.deepEqual(usage, { recorderSeconds: 95, recordedSeconds: 20, speechSeconds: 5.8, ...ONE_RUN });
 });

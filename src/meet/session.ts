@@ -4,6 +4,7 @@ import { config, MEET_ADMIT_TIMEOUT_MS, SAMPLE_RATE, SEGMENT_SAMPLES } from "../
 import { consentMissingMail, describeMeetEnd, notRecordedMail, type Mail } from "../email/messages.js";
 import { sendEmail } from "../email/send.js";
 import { emailStarter, meetingDir, saveEverywhere, saveLocal, type MeetInfo, type MeetManifest } from "../storage/manifest.js";
+import { emptyProcessingUsage, type UsageCounters } from "../pipeline/usage.js";
 import { logger } from "../util/log.js";
 import { newSessionId } from "../util/pin.js";
 import { MEET_PARTICIPANT_ID, type RecordingState, type RecordingStatus } from "./protocol.js";
@@ -75,6 +76,7 @@ export class MeetSession {
     const manifest: MeetManifest = {
       id: newSessionId(),
       meet: { ...meet, recipients: [...new Set([meet.startedBy, ...meet.recipients].filter((e): e is string => !!e))] },
+      requestedAt: now,
       startedAt: now,
       heartbeatAt: now,
       status: "recording",
@@ -213,6 +215,8 @@ export class MeetSession {
     const segments = status?.segments ?? [];
     m.endReason = this.stopReason ?? describeMeetEnd(end?.reason);
     m.endCode = this.stopReason ? "stopped" : (end?.reason ?? "recorder_lost");
+    const usage: UsageCounters = (m.usage ??= emptyProcessingUsage());
+    if (m.requestedAt !== undefined) usage.recorderSeconds = Math.round((Date.now() - m.requestedAt) / 1000);
 
     if (!status || status.captureStartedAt === undefined || segments.length === 0) {
       m.status = "failed";
@@ -229,6 +233,7 @@ export class MeetSession {
     m.startedAt = status.captureStartedAt;
     m.endedAt = m.startedAt + Math.round((lastSample * 1000) / SAMPLE_RATE);
     m.heartbeatAt = m.endedAt;
+    usage.recordedSeconds = lastSample / SAMPLE_RATE;
     if (end?.reason === "container_lost" || end?.reason === "crashed") m.recovered = true;
     const p = (m.participants[MEET_PARTICIPANT_ID] ??= {
       displayName: MEET_SPEAKER_NAME,

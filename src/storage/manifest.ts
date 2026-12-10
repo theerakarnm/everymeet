@@ -2,6 +2,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync, exists
 import { join } from "node:path";
 import { config } from "../config.js";
 import type { EndReason } from "../meet/protocol.js";
+import type { UsageCounters } from "../pipeline/usage.js";
 import { keys } from "./keys.js";
 import { getText, putText } from "./r2.js";
 
@@ -43,6 +44,8 @@ interface ManifestBase {
     postedMessageUrl?: string;
   };
   error?: string;
+  /** Absent on manifests written before usage was metered. */
+  usage?: UsageCounters;
 }
 
 /** A Discord voice channel recording; its minutes are posted in Discord. */
@@ -86,6 +89,8 @@ export interface MeetInfo {
 /** A Google Meet recording (one mixed track); its minutes are emailed unless it reports by webhook only. */
 export interface MeetManifest extends ManifestBase {
   meet: MeetInfo;
+  /** Epoch ms the start was asked for; startedAt later becomes the capture start. */
+  requestedAt?: number;
   /** Why it ended, for machines (the API); endReason is the Thai text for people. */
   endCode?: EndReason | "recorder_lost";
 }
