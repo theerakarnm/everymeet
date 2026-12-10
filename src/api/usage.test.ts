@@ -69,6 +69,6 @@ test("usage totals add the final recordings that ended in the window and count t
 test("no recordings in the window sum to zero, not unknown", () => {
   assert.deepEqual(sumUsage([], DEC), {
     count: 0, recordedSeconds: 0, minutes: 0, hours: 0, speechSeconds: 0, storageBytes: 0,
-    costUsd: 0, unknownCostCount: 0, transcriptionCostUsd: 0, summaryCostUsd: 0,
+    knownCostUsd: 0, unknownCostCount: 0, transcriptionCostUsd: 0, summaryCostUsd: 0,
   });
 });
