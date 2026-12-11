@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { ChannelType, Collection } from "discord.js";
 import { chatReply, dataDir, flush, mockEmail, mockOpenRouter, mockR2, r2, r2Text, sentEmails, type OpenRouterCall } from "../test/setup.js";
 
-mockR2();
+let failLists = false;
+mockR2({ failLists: () => failLists });
 let failEmailTo = (_to: string) => false;
 mockEmail({ fail: (to) => failEmailTo(to) });
 const { processMeeting, recoverUnfinished } = await import("./run.js");
@@ -521,6 +522,7 @@ test("a failed run keeps the spend so far, and a retry replaces it instead of ad
   assert.equal(failed.status, "failed");
   assert.deepEqual(failed.usage.transcription, ONE_RUN.transcription);
   assert.deepEqual(failed.usage.summary, { calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 });
+  assert.ok(failed.usage.storageBytes > 0, "a failed run reports what it stored too");
 
   billedOpenRouter();
   await processMeeting(discord([]).client, m as any);
@@ -528,6 +530,34 @@ test("a failed run keeps the spend so far, and a retry replaces it instead of ad
   assert.equal(saved.status, "done");
   const { storageBytes: _, ...usage } = saved.usage;
   assert.deepEqual(usage, { recordedSeconds: 20, speechSeconds: 5.8, ...ONE_RUN });
+});
+
+test("a storage listing error on the failure path does not hide why processing failed", async () => {
+  const m = meetRecording();
+  mockOpenRouter((call) =>
+    call.path === "/audio/transcriptions" ? Response.json({ ...STT_ANSWER, usage: { cost: 0.25 } }) : new Response("bad request", { status: 400 }),
+  );
+  failLists = true;
+  try {
+    await processMeeting(discord([]).client, m as any);
+  } finally {
+    failLists = false;
+  }
+  const failed = manifestIn(m.id);
+  assert.equal(failed.status, "failed");
+  assert.match(failed.error, /All summary models failed/);
+  assert.equal(failed.usage.storageBytes, undefined);
+  assert.deepEqual(failed.usage.transcription, ONE_RUN.transcription);
+  assert.ok(sentEmails.some((e) => /ประมวลผลบันทึกการประชุมไม่สำเร็จ/.test(e.subject)), "the failure is still reported");
+});
+
+test("a summary answer without token counts leaves the token sums unknown, not zero", async () => {
+  const m = meetRecording();
+  billedOpenRouter({ stt: { cost: 0.25 }, full: { cost: 0.125 }, short: SHORT_USAGE });
+  await processMeeting(discord([]).client, m as any);
+
+  const { usage } = manifestIn(m.id);
+  assert.deepEqual(usage.summary, { calls: 2, inputTokens: null, outputTokens: null, costUsd: 0.1875 });
 });
 
 test("processing resumed after a crash keeps the recorder's run time and the start request time", async () => {

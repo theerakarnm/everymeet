@@ -26,7 +26,7 @@ const schema = z.object({
   DISCORD_GUILD_ID: z.string().optional(),
 
   /** Any S3-compatible API: R2 (https://<account>.r2.cloudflarestorage.com), AWS S3, MinIO. */
-  STORAGE_ENDPOINT: z.preprocess(blank, z.url()),
+  STORAGE_ENDPOINT: z.preprocess(blank, z.url({ protocol: /^https?$/, hostname: /.+/ })),
   STORAGE_REGION: z.preprocess(blank, z.string().min(1).default("auto")),
   STORAGE_BUCKET: z.preprocess(blank, z.string().min(1)),
   STORAGE_ACCESS_KEY_ID: z.preprocess(blank, z.string().min(1)),

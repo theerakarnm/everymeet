@@ -116,6 +116,8 @@ async function run(client: Client, m: Manifest): Promise<void> {
     log.error(`processing ${m.id} failed`, err);
     m.status = "failed";
     m.error = (err as Error).message;
+    // Best effort: a listing error here must not hide why the processing failed.
+    if (m.usage) m.usage.storageBytes = await prefixBytes(listObjects, keys.meetingPrefix(m.id)).catch(() => undefined);
     try {
       await saveEverywhere(m);
     } catch {

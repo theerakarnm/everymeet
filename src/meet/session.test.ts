@@ -13,7 +13,7 @@ mockEmail();
 const worker = fakeMeetRecorder();
 const { MeetSession, MeetRefused, activeMeets } = await import("./session.js");
 const { keys } = await import("../storage/keys.js");
-const { SAMPLE_RATE, SEGMENT_SAMPLES } = await import("../config.js");
+const { SAMPLE_RATE, SEGMENT_SAMPLES, MEET_ADMIT_TIMEOUT_MS, MEET_MAX_DURATION_LIMIT_MIN } = await import("../config.js");
 const { pendingWebhooks } = await import("../api/outbox.js");
 
 const MIN = 60_000;
@@ -222,6 +222,14 @@ test("a network outage does not end the meeting: the bot keeps following the rec
   await advance(15_000);
   assert.equal(h.finished.at(-1).id, s.id);
   assert.equal(h.finished.at(-1).status, "processing");
+});
+
+test("LONGEST_MEET_MS is the admit timeout, the longest allowed recording, the give-up grace and one poll tick", async () => {
+  const { LONGEST_MEET_MS, GIVE_UP_GRACE_MS } = await import("./session.js");
+  assert.equal(MEET_ADMIT_TIMEOUT_MS, 15 * MIN);
+  assert.equal(MEET_MAX_DURATION_LIMIT_MIN, 360);
+  assert.equal(GIVE_UP_GRACE_MS, 60 * MIN);
+  assert.equal(LONGEST_MEET_MS, (15 + 360 + 60) * MIN + 5_000);
 });
 
 test("the bot gives up only after the recorder's own deadline has passed, and emails the starter", async () => {

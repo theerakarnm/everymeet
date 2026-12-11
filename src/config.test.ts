@@ -100,4 +100,7 @@ test("a missing or wrong storage setting is named in the boot error", () => {
   const wrong = errorOf({ ...base, ...discord, STORAGE_ENDPOINT: "not a url/mock-typo" });
   assert.match(wrong, /STORAGE_ENDPOINT/);
   assert.ok(!wrong.includes("mock-typo"), "the value is never echoed");
+  for (const bad of ["minio:9000", "ftp://storage.example.com", "https://"]) {
+    assert.match(errorOf({ ...base, ...discord, STORAGE_ENDPOINT: bad }), /STORAGE_ENDPOINT/, bad);
+  }
 });

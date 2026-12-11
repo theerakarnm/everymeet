@@ -138,7 +138,7 @@ export async function chat(messages: ChatMessage[], maxTokens: number, meter: Us
       );
       const usage = reportedUsage(json);
       // Counted before the empty check: an empty answer is still billed.
-      meter.onSummary({ inputTokens: usage.prompt_tokens ?? 0, outputTokens: usage.completion_tokens ?? 0, costUsd: usage.cost });
+      meter.onSummary({ inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens, costUsd: usage.cost });
       const text = json?.choices?.[0]?.message?.content;
       if (typeof text !== "string" || !text.trim()) throw new Error("empty response");
       return { model, text: text.trim() };

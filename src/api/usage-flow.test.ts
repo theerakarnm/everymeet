@@ -141,9 +141,10 @@ test("failed processing reports its spend in recording.failed, and a rerun after
     const id = await record("team-1");
     const failed = (await webhooksOf(id))["recording.failed"];
     assert.equal(failed.state, "failed");
+    assert.ok(failed.usage.storageBytes > segment.length, "a failed recording reports its stored bytes too");
     assert.deepEqual(failed.usage, {
       ...BILLED_USAGE,
-      storageBytes: null,
+      storageBytes: failed.usage.storageBytes,
       summary: { calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 },
       totalCostUsd: 0.012346,
     });
@@ -208,6 +209,26 @@ test("an answer without a reported cost makes the cost unknown in the Recording,
       transcriptionCostUsd: 0.012346,
       summaryCostUsd: 0,
     });
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("/usage counts a recording where nothing was recorded and one whose processing failed, both as final", async () => {
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: NOW });
+  try {
+    billing = { ...BILLED, failSummary: true };
+    const processingFailed = await record("team-failed");
+    const nothing = await record("team-failed", { nothingRecorded: true });
+    assert.equal((await view(processingFailed)).state, "failed");
+    assert.equal((await view(nothing)).state, "failed");
+    assert.ok((await view(nothing)).endedAt && (await view(processingFailed)).endedAt, "both failed paths set endedAt");
+
+    const totals = await (await api("/usage?ownerId=team-failed&from=2026-11-21T03:00:00Z&to=2026-11-21T04:00:00Z")).json();
+    assert.equal(totals.count, 2);
+    assert.equal(totals.recordedSeconds, 20, "only the processing-failed recording has audio");
+    assert.equal(totals.transcriptionCostUsd, 0.012346);
+    assert.equal(totals.unknownCostCount, 0);
   } finally {
     mock.timers.reset();
   }
@@ -287,6 +308,18 @@ test("/usage includes an end exactly at from, excludes one exactly at to, and fi
   assert.equal(res.recordedSeconds, 120);
 });
 
+test("/usage refuses a window that holds more recordings of the owner than it will read, and a shorter window works", async () => {
+  const { MAX_USAGE_SCAN } = await import("./routes.js");
+  const base = Date.UTC(2031, 0, 1);
+  for (let i = 0; i <= MAX_USAGE_SCAN; i++) r2.set(keys.ownerIndex("service", "team-busy", base + i * 1000, newSessionId()), Buffer.alloc(0));
+  const day = "from=2031-01-01T00:00:00Z&to=2031-01-02T00:00:00Z";
+  const res = await api(`/usage?ownerId=team-busy&${day}`);
+  assert.equal(res.status, 422);
+  assert.equal((await res.json()).error.code, "window_too_large");
+  const short = await api("/usage?ownerId=team-busy&from=2031-02-01T00:00:00Z&to=2031-02-01T01:00:00Z");
+  assert.equal(short.status, 200);
+});
+
 test("/usage refuses a missing owner, a bad or missing time, an empty or reversed window, more than 366 days, and a missing key", async () => {
   const codeOf = async (path: string, auth = SERVICE) => {
     const res = await api(path, auth);
@@ -307,5 +340,10 @@ test("/usage refuses a missing owner, a bad or missing time, an empty or reverse
     assert.deepEqual(await codeOf(path), [400, "invalid_request"], path);
   }
   assert.equal((await api("/usage?ownerId=team-9&from=2025-12-01T00:00:00Z&to=2026-12-02T00:00:00Z")).status, 200, "366 days is allowed");
+  assert.deepEqual(
+    await codeOf("/usage?ownerId=team-9&from=2026-12-01T00:00:00Z&to=2026-12-02T07:00:00+07:00"),
+    [400, "invalid_request"],
+    "a raw + reads as a space; it must be sent as %2B",
+  );
   assert.deepEqual(await codeOf(`/usage?ownerId=team-9&${window}`, "Bearer nope"), [401, "unauthorized"]);
 });

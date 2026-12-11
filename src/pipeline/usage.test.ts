@@ -32,6 +32,15 @@ test("the total cost is the sum of both parts, and unknown when either part is u
   assert.equal(totalCostUsd(usage), null);
 });
 
+test("a summary answer without a token count makes that sum unknown for good, like a missing cost", () => {
+  const usage = emptyProcessingUsage();
+  const meter = meterInto(usage);
+  meter.onSummary({ inputTokens: 1000, outputTokens: 200, costUsd: 0.125 });
+  meter.onSummary({ outputTokens: 50, costUsd: 0.0625 });
+  meter.onSummary({ inputTokens: 300, outputTokens: 50, costUsd: 0.0625 });
+  assert.deepEqual(usage.summary, { calls: 3, inputTokens: null, outputTokens: 300, costUsd: 0.25 });
+});
+
 test("speech seconds count overlapping and touching speech once", () => {
   assert.equal(speechSecondsOf([]), 0);
   assert.equal(

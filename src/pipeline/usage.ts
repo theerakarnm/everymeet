@@ -1,10 +1,10 @@
 import { SAMPLE_RATE } from "../config.js";
 import type { Utterance } from "../storage/manifest.js";
 
-/** Model spend of one processing run; costUsd null means at least one counted call reported no cost. */
+/** Model spend of one processing run; a null cost or token count means at least one counted call reported none. */
 export interface ProcessingUsage {
   transcription: { calls: number; audioSeconds: number; costUsd: number | null };
-  summary: { calls: number; inputTokens: number; outputTokens: number; costUsd: number | null };
+  summary: { calls: number; inputTokens: number | null; outputTokens: number | null; costUsd: number | null };
 }
 
 /** What one recording used: time, storage and model spend. Time fields are absent until known. */
@@ -19,7 +19,7 @@ export interface UsageCounters extends ProcessingUsage {
 /** One model response received, as the provider reported it. */
 export interface UsageMeter {
   onTranscription(call: { audioSeconds: number; costUsd?: number }): void;
-  onSummary(call: { inputTokens: number; outputTokens: number; costUsd?: number }): void;
+  onSummary(call: { inputTokens?: number; outputTokens?: number; costUsd?: number }): void;
 }
 
 export const emptyProcessingUsage = (): ProcessingUsage => ({
@@ -30,6 +30,9 @@ export const emptyProcessingUsage = (): ProcessingUsage => ({
 /** Once any counted call lacked a cost the sum is unknown, so a bill never rests on a silent zero. */
 export const addCost = (current: number | null, callCost: number | undefined): number | null =>
   current === null || callCost === undefined ? null : current + callCost;
+
+/** Token counts follow the cost rule: one call without a count makes the sum unknown. */
+export const addTokens = addCost;
 
 export const totalCostUsd = (usage: ProcessingUsage): number | null =>
   usage.transcription.costUsd === null || usage.summary.costUsd === null
@@ -55,8 +58,8 @@ export function meterInto(usage: ProcessingUsage): UsageMeter {
     onSummary(call) {
       const s = usage.summary;
       s.calls++;
-      s.inputTokens += call.inputTokens;
-      s.outputTokens += call.outputTokens;
+      s.inputTokens = addTokens(s.inputTokens, call.inputTokens);
+      s.outputTokens = addTokens(s.outputTokens, call.outputTokens);
       s.costUsd = addCost(s.costUsd, call.costUsd);
     },
   };

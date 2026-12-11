@@ -10,7 +10,7 @@ export interface RecordingUsage {
   recorderSeconds?: number;
   storageBytes: number | null;
   transcription: { calls: number; audioSeconds: number; costUsd: number | null };
-  summary: { calls: number; inputTokens: number; outputTokens: number; costUsd: number | null };
+  summary: { calls: number; inputTokens: number | null; outputTokens: number | null; costUsd: number | null };
   totalCostUsd: number | null;
 }
 

@@ -4,6 +4,8 @@ import { config, MEET_ADMIT_TIMEOUT_MS, MEET_MAX_DURATION_LIMIT_MIN, SAMPLE_RATE
 import { consentMissingMail, describeMeetEnd, notRecordedMail, type Mail } from "../email/messages.js";
 import { sendEmail } from "../email/send.js";
 import { emailStarter, meetingDir, saveEverywhere, saveLocal, type MeetInfo, type MeetManifest } from "../storage/manifest.js";
+import { keys } from "../storage/keys.js";
+import { putText } from "../storage/r2.js";
 import { emptyProcessingUsage, type UsageCounters } from "../pipeline/usage.js";
 import { logger } from "../util/log.js";
 import { newSessionId } from "../util/pin.js";
@@ -40,6 +42,11 @@ const REFUSALS: Record<RefusalReason, string> = {
   already_recording: "this Google Meet call is already being recorded",
   busy: `at most ${MAX_MEET_RECORDINGS} Google Meet recordings run at once`,
 };
+
+/** The owner index of an API recording could not be written; nothing was sent to the recorder. */
+export class StorageUnavailable extends Error {}
+
+const OWNER_INDEX_TRIES = 3;
 
 /** A start that the limits refuse; nothing was sent to the recorder. */
 export class MeetRefused extends Error {
@@ -87,6 +94,8 @@ export class MeetSession {
     const s = new MeetSession(manifest, onFinished);
     activeMeets.set(meet.code, s);
     try {
+      // Listed before the recorder starts: a recording that the owner list misses would never show up in /usage.
+      if (meet.api) await writeOwnerIndex(meet.api.client, meet.api.ownerId, manifest);
       // Saved before the recorder starts, so recoverUnfinished() re-attaches if this process dies right after.
       saveLocal(manifest);
       await recorder.start(manifest.id, {
@@ -100,7 +109,7 @@ export class MeetSession {
       });
     } catch (err) {
       // The request may have reached the Worker even though it failed here (a timeout): make sure no bot joins.
-      recorder.stop(manifest.id).catch(() => {});
+      if (!(err instanceof StorageUnavailable)) recorder.stop(manifest.id).catch(() => {});
       activeMeets.delete(meet.code);
       rmSync(meetingDir(manifest.id), { recursive: true, force: true });
       throw err;
@@ -277,6 +286,18 @@ export class MeetSession {
  * Reads the bot account session and checks it is JSON before a container is paid for.
  * The error never quotes the file: JSON.parse messages can contain a piece of the session.
  */
+async function writeOwnerIndex(client: string, ownerId: string, m: MeetManifest): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await putText(keys.ownerIndex(client, ownerId, m.startedAt, m.id), "", "text/plain");
+      return;
+    } catch (err) {
+      if (attempt === OWNER_INDEX_TRIES) throw new StorageUnavailable("the owner list could not be written", { cause: err });
+      log.warn(`owner list write for ${m.id} failed (attempt ${attempt}), retrying`, err);
+    }
+  }
+}
+
 function readAuthState(path: string): string {
   let text: string;
   try {

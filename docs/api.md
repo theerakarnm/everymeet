@@ -47,10 +47,12 @@ Programs act on `code`; `message` is for people and may change.
 | `not_recording` | 409 | Stop was asked for a recording that has already ended. |
 | `not_ready` | 409 | A PIN was asked before the minutes are ready. |
 | `body_too_large` | 413 | The request body is larger than 16 KB. |
+| `window_too_large` | 422 | `GET /usage` found more than 5000 recordings of the owner in or near the window; ask for a shorter window. |
 | `email_not_configured` | 422 | Delivery mode `email`, but this engine has no email sender (`RESEND_API_KEY`, `EMAIL_FROM`). |
 | `rate_limited` | 429 | Too many requests; see `Retry-After`. |
 | `internal_error` | 500 | Something went wrong in the engine; try again. |
 | `busy` | 503 | The engine already runs its maximum of Google Meet recordings; `Retry-After: 60`. |
+| `storage_unavailable` | 503 | The storage could not be written, so no recording was started; try again. |
 | `recorder_unavailable` | 503 | The recorder could not be started or reached; try again. |
 
 The 409 `already_recording` tells any client that the Meet code is being recorded by someone.
@@ -105,19 +107,20 @@ While a recording is processing, `GET /recordings/{id}` and the list show the co
 | `speechSeconds` | number or null | Seconds in which anyone spoke (overlapping speech counts once); `null` until processing found them. |
 | `participants` | null | Always `null` for now: the recorder does not report how many people took part. |
 | `recorderSeconds` | number | Seconds from the start request until the recorder reported the end; left out until then. |
-| `storageBytes` | number or null | Bytes stored for the recording when processing ended; `null` until then. It leaves out the last rewrites of the recording's own state file, so it can be off by a few KB. |
+| `storageBytes` | number or null | Bytes stored for the recording when processing ended, or failed; `null` until then, when nothing was recorded, and when the storage could not be listed. It leaves out the last rewrites of the recording's own state file, so it can be off by a few KB. |
 | `transcription.calls` | number | Transcription answers received, fallback model answers included; refused requests do not count. |
 | `transcription.audioSeconds` | number | Seconds of audio sent in those calls. |
 | `transcription.costUsd` | number or null | Their cost in USD. |
 | `summary.calls` | number | Summary answers received, fallback model answers and empty answers included. |
-| `summary.inputTokens` | number | Input tokens of those calls, as the provider reported them. |
-| `summary.outputTokens` | number | Output tokens of those calls, as the provider reported them. |
+| `summary.inputTokens` | number or null | Input tokens of those calls, as the provider reported them; `null` when any counted answer came without a count. |
+| `summary.outputTokens` | number or null | Output tokens of those calls, as the provider reported them; `null` when any counted answer came without a count. |
 | `summary.costUsd` | number or null | Their cost in USD. |
 | `totalCostUsd` | number or null | `transcription.costUsd` plus `summary.costUsd`; `null` when either is `null`. |
 
 Costs come only from the cost that OpenRouter returns with each answer; the engine has no price table.
 A cost is `null` when any counted answer came without a cost, so a bill never rests on a silent zero.
 No calls cost `0`, not `null`.
+When processing is retried, the spend of the attempt before is replaced, so the cost of a discarded failed attempt is not counted.
 Seconds have at most 3 decimals and costs at most 6.
 
 When processing is retried (after an engine restart, or a new run of a failed recording), the counters of the last attempt replace those of the earlier one.
@@ -198,7 +201,6 @@ Lists the recordings of one owner, newest first.
 `ownerId` is required and follows the same pattern as in `POST /recordings`.
 `limit` is 1 to 50 (default 50).
 The answer is `{ "items": [Recording, ...], "nextCursor": "<cursor>" }`; pass `nextCursor` as `cursor` for the next page, and when it is missing there are no more pages.
-A recording whose entry in the owner list could not be written at the start is still reachable by id but missing here.
 
 ## GET /usage?ownerId=&from=&to=
 
@@ -212,6 +214,8 @@ Sums the usage of one owner's recordings, for this client only.
 
 `from` must be before `to`, and the window may be at most 366 days long.
 A missing or invalid parameter, or a window that breaks these rules, answers 400 `invalid_request`.
+A `+` in a time zone offset must be sent as `%2B` (`2026-12-02T07:00:00%2B07:00`); a raw `+` reads as a space and is refused.
+One request reads at most 5000 of the owner's recordings that started in the window or up to 7 h 15 min before it; over that it answers 422 `window_too_large`, and a shorter window works.
 
 A recording counts when its `state` is `done` or `failed` and its `endedAt` is in the window `[from, to)`: `from` is included, `to` is not.
 A recording that is still recording or processing is not final yet and does not count; ask again after it ends.
