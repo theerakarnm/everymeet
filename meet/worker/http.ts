@@ -23,8 +23,8 @@ export type Store = (key: string, body: ArrayBuffer, contentType: string) => Pro
 export const MAX_RECORDING_MS = 6 * 60 * 60_000;
 const MAX_ADMIT_MS = 15 * 60_000;
 
-/** Recording ids become Durable Object names and R2 key parts. */
-const ID_RE = /^[\w-]{1,64}$/;
+/** Recording ids become Durable Object names and R2 key parts (and, on the docker recorder, file and container names). */
+export const isRecordingId = (id: string): boolean => /^[\w-]{1,64}$/.test(id);
 const MAX_EVENT_BYTES = 16 * 1024;
 /** A 5-minute 24 kHz mono segment is at most 14.4 MB even uncompressed. */
 const MAX_SEGMENT_BYTES = 32 * 1024 * 1024;
@@ -52,7 +52,7 @@ export async function handleApi(
     return text("unauthorized", 401);
   }
   const [, root, id, action, extra] = new URL(request.url).pathname.split("/");
-  if (root !== "recordings" || !id || !ID_RE.test(id) || extra !== undefined) return text("not found", 404);
+  if (root !== "recordings" || !id || !isRecordingId(id) || extra !== undefined) return text("not found", 404);
   const r = recorder(id);
   if (request.method === "POST" && action === undefined) {
     const job = (await request.json()) as RecordingJob;

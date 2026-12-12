@@ -9,5 +9,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["bot", "worker/core.ts", "worker/http.ts", "worker/**/*.test.ts"]
+  "include": ["bot", "docker", "worker/core.ts", "worker/http.ts", "worker/**/*.test.ts"]
 }
