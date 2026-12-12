@@ -33,7 +33,7 @@ let processing: Promise<void> | undefined;
 const app = createApp({ startMeet: (meet) => MeetSession.start(meet, (m) => { processing = processMeeting({} as any, m); }) });
 const auth = { authorization: `Bearer ${"k".repeat(40)}`, "content-type": "application/json" };
 
-test("API start to playback: webhooks are signed, the PIN comes from the API, nobody is emailed", async () => {
+test("API start to minutes: webhooks are signed and nobody is emailed", async () => {
   mock.timers.enable({ apis: ["setInterval", "Date"], now: NOW });
   try {
     const started = await app.request("/api/v1/recordings", {
@@ -73,18 +73,6 @@ test("API start to playback: webhooks are signed, the PIN comes from the API, no
       assert.equal(w.url, "https://service.example.com/hooks/everymeet");
     }
     assert.equal(bodies.find((b) => b.type === "minutes.ready").data.summaryShort, "**ภาพรวม:** ทดสอบ");
-
-    const { pin, playbackUrl } = await (await app.request(`/api/v1/recordings/${id}/pin`, { method: "POST", headers: auth })).json();
-    const entered = await app.request(new URL(playbackUrl).pathname, {
-      method: "POST",
-      body: new URLSearchParams({ pin }),
-      headers: { "content-type": "application/x-www-form-urlencoded", "x-forwarded-for": "10.7.0.1" },
-    });
-    assert.equal(entered.status, 303);
-    const cookie = entered.headers.get("set-cookie")!.split(";")[0]!;
-    const player = await app.request(`/m/${id}`, { headers: { cookie } });
-    assert.equal(player.status, 200);
-    assert.match(await player.text(), /<audio controls/);
     assert.deepEqual(sentEmails, []);
   } finally {
     mock.timers.reset();

@@ -41,12 +41,12 @@ const schema = z.object({
   SUMMARY_MODEL_FALLBACK: z.string().default("openai/gpt-6.1-sol-pro"),
   TRANSCRIBE_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(4),
 
-  /** Public HTTPS origin of the playback page, e.g. https://meet.example.com */
+  /** Public HTTPS origin of the /meet page and its email links, e.g. https://meet.example.com */
   PUBLIC_BASE_URL: z.url(),
   /** Where people who use this engine's pages get its source (AGPL section 13); point it at your fork if you change the code. */
   SOURCE_CODE_URL: z.preprocess(blank, z.url().default("https://github.com/theerakarnm/everymeet")),
   WEB_PORT: z.coerce.number().int().default(8787),
-  /** Long random string used to sign playback cookies. */
+  /** Long random string used to sign /meet login cookies. */
   SESSION_SECRET: z.string().min(32),
   /** Set true when running behind Nginx so the client IP is read from X-Forwarded-For. */
   TRUST_PROXY: bool,

@@ -3,7 +3,6 @@ import { listPrefix, type ObjectLister } from "../pipeline/usage.js";
 import { keys } from "../storage/keys.js";
 import { meetingDir, type ApiOwner, type MeetManifest } from "../storage/manifest.js";
 import { pLimit } from "../util/limit.js";
-import { forgetManifest } from "../web/manifest-cache.js";
 import { emitWebhook } from "./events.js";
 import { usageView, type UsageTombstone } from "./usage.js";
 
@@ -40,6 +39,5 @@ export async function deleteRecording(store: RecordingStorage, m: MeetManifest, 
   await store.deleteObject(keys.ownerIndex(owner.client, owner.ownerId, m.requestedAt ?? m.startedAt, m.id));
   await store.deleteObject(manifestKey);
   rmSync(meetingDir(m.id), { recursive: true, force: true });
-  forgetManifest(m.id);
   emitWebhook(m, { type: "recording.deleted", deletedAt });
 }

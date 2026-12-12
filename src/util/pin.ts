@@ -1,23 +1,6 @@
-import { createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
-export function generatePin(): string {
-  return String(randomInt(0, 1_000_000)).padStart(6, "0");
-}
-
-export function hashPin(pin: string): { salt: string; hash: string } {
-  const salt = randomBytes(16).toString("base64url");
-  const hash = scryptSync(pin, salt, 32).toString("base64url");
-  return { salt, hash };
-}
-
-export function verifyPin(pin: string, salt: string, hash: string): boolean {
-  if (!/^\d{6}$/.test(pin)) return false;
-  const a = scryptSync(pin, salt, 32);
-  const b = Buffer.from(hash, "base64url");
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
-/** Unguessable meeting id used in R2 keys and the playback URL. */
+/** Unguessable meeting id used in R2 keys and API paths. */
 export function newSessionId(): string {
   return randomBytes(12).toString("base64url");
 }

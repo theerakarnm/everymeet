@@ -1,4 +1,3 @@
-import { config } from "../config.js";
 import { MEET_PARTICIPANT_ID, type RecordingState } from "../meet/protocol.js";
 import type { Artifact } from "../storage/artifacts.js";
 import type { MeetManifest } from "../storage/manifest.js";
@@ -29,7 +28,6 @@ export interface RecordingView {
   endCode?: string;
   endReason?: string;
   durationSeconds?: number;
-  playbackUrl?: string;
   summaryShort?: string;
   error?: string;
   /** Null on recordings from before usage was metered. */
@@ -66,7 +64,6 @@ export function recordingView(m: MeetManifest, live?: { state: RecordingState; s
     endCode: m.endCode,
     endReason: m.endReason,
     durationSeconds: captured && m.endedAt !== undefined ? Math.round((m.endedAt - m.startedAt) / 1000) : undefined,
-    playbackUrl: m.status === "done" ? `${config().PUBLIC_BASE_URL.replace(/\/$/, "")}/m/${m.id}` : undefined,
     summaryShort,
     error: m.status === "failed" ? m.error : undefined,
     usage: usageView(m.usage),

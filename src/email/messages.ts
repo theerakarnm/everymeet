@@ -68,23 +68,19 @@ export function loginMail(link: string): Mail {
   ]);
 }
 
-/** The same content as the Discord minutes post: short summary, playback link, PIN. */
+/** The same content as the Discord minutes post, without the attached files. */
 export function minutesMail(o: {
-  id: string;
   title: string;
   startedAt: number;
   seconds: number;
   startedBy: string;
   endReason?: string;
   shortSummary: string;
-  pin: string;
   note?: string;
 }): Mail {
   return mail(`สรุปการประชุม - ${o.title}`, [
     `บันทึกการประชุม ${o.title} เสร็จแล้ว\nเริ่มประชุม: ${bangkokDateTime(o.startedAt)}\nระยะเวลา: ${durationTh(o.seconds)}`,
     o.shortSummary,
-    `ฟังเสียง อ่านสรุปฉบับเต็ม และ transcript ได้ที่ปุ่มด้านล่าง ใช้ PIN: ${o.pin}`,
-    { url: `${base()}/m/${o.id}`, label: "ฟังเสียงบันทึกการประชุม" },
     ...(o.note ? [`⚠️ ${o.note}`] : []),
     `เริ่มบันทึกโดย ${o.startedBy} | จบเพราะ: ${o.endReason ?? "-"}`,
   ]);

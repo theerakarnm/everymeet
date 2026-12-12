@@ -34,7 +34,6 @@ interface ManifestBase {
   status: MeetingStatus;
   recovered?: boolean;
   participants: Record<string, Participant>;
-  pin?: { salt: string; hash: string };
   outputs?: {
     mixed?: string;
     tracks?: Record<string, string>;
@@ -99,9 +98,6 @@ export interface MeetManifest extends ManifestBase {
 export const emailStarter = (m: MeetManifest): string | undefined => (m.meet.api?.delivery === "webhook" ? undefined : m.meet.startedBy);
 
 export type Manifest = DiscordManifest | MeetManifest;
-
-/** Shown on the playback page and in the transcript header. */
-export const meetingTitle = (m: Manifest): string => (m.meet ? m.meet.title : m.voiceChannelName);
 
 export const meetingDir = (id: string) => join(config().DATA_DIR, "meetings", id);
 

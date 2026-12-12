@@ -1,8 +1,5 @@
 import {
-  ActionRowBuilder,
   AttachmentBuilder,
-  ButtonBuilder,
-  ButtonStyle,
   ChannelType,
   EmbedBuilder,
   PermissionFlagsBits,
@@ -48,14 +45,13 @@ export async function findOutputChannel(client: Client, m: DiscordManifest): Pro
 export async function publishMinutes(
   client: Client,
   m: DiscordManifest,
-  opts: { pin: string; shortSummary: string; fullSummary: string; transcript: string; note?: string },
+  opts: { shortSummary: string; fullSummary: string; transcript: string; note?: string },
 ): Promise<string> {
   const channel = await findOutputChannel(client, m);
   const seconds = totalSamples(m) / SAMPLE_RATE;
   const speakers = Object.values(m.participants)
     .filter((p) => p.utterances.length > 0)
     .map((p) => p.displayName);
-  const url = `${config().PUBLIC_BASE_URL.replace(/\/$/, "")}/m/${m.id}`;
 
   const embed = new EmbedBuilder()
     .setTitle(`สรุปการประชุม - ${m.voiceChannelName}`)
@@ -68,10 +64,6 @@ export async function publishMinutes(
     )
     .setFooter({ text: `เริ่มบันทึกโดย ${m.startedBy.name} | จบเพราะ: ${m.endReason ?? "-"}`.slice(0, 2048) });
 
-  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-    new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel("ฟังเสียงบันทึกการประชุม").setURL(url),
-  );
-
   const datePart = new Date(m.startedAt).toISOString().slice(0, 10);
   const files = [
     new AttachmentBuilder(Buffer.from(opts.fullSummary, "utf8"), { name: `summary-full-${datePart}.md` }),
@@ -80,13 +72,12 @@ export async function publishMinutes(
 
   const content = [
     `บันทึกการประชุมห้อง **${m.voiceChannelName}** เสร็จแล้ว - สรุปฉบับเต็มและ transcript อยู่ในไฟล์แนบ`,
-    `🔒 ฟังเสียงที่ปุ่มด้านล่าง ใช้ PIN: \`${opts.pin}\``,
     opts.note ? `⚠️ ${opts.note}` : "",
   ]
     .filter(Boolean)
     .join("\n");
 
-  const msg = await channel.send({ content, embeds: [embed], components: [row], files });
+  const msg = await channel.send({ content, embeds: [embed], files });
   return msg.url;
 }
 
