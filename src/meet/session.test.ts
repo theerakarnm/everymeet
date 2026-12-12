@@ -83,7 +83,9 @@ test("the recorder's state is followed quietly, and when everyone left the meeti
   rec.status = { state: "recording", captureStartedAt: NOW + 40_000, consentPosted: true, segments: [] };
   await advance(5_000);
   assert.equal(s.state, "recording");
-  assert.deepEqual(hooksFor(s.id), [], "no webhook while things go well");
+  assert.deepEqual(hooksFor(s.id).map((h) => h.type), ["recording.started"], "once capture began, and nothing else while things go well");
+  await advance(15_000);
+  assert.equal(hooksFor(s.id).length, 1, "sent once");
 
   rec.status = {
     ...rec.status,
@@ -112,7 +114,21 @@ test("if the notice could not be posted in the Meet chat, the API caller gets re
   remote(s.id).status = { state: "recording", captureStartedAt: NOW, consentPosted: false, segments: [] };
   await advance(15_000);
   await advance(15_000);
-  assert.deepEqual(hooksFor(s.id).map((h) => h.type), ["recording.notice_failed"]);
+  // Queued at the same instant, so their order is not defined.
+  assert.deepEqual(hooksFor(s.id).map((h) => h.type).sort(), ["recording.notice_failed", "recording.started"]);
+});
+
+test("a call that ends before any poll saw it recording still reports its start, then its end", async () => {
+  const s = await harness().start();
+  remote(s.id).status = {
+    state: "ended",
+    captureStartedAt: NOW,
+    consentPosted: true,
+    segments: [{ index: 0, samples: 3 * SAMPLE_RATE }],
+    end: { reason: "alone", leftCleanly: true },
+  };
+  await advance(5_000);
+  assert.deepEqual(hooksFor(s.id).map((h) => h.type).sort(), ["recording.ended", "recording.started"]);
 });
 
 test("stop asks the recorder to leave and keeps its reason once the recorder reports the end", async () => {
@@ -331,8 +347,12 @@ test("an API recording reports a failed chat notice and its end by webhook", asy
   };
   await advance(15_000);
   const hooks = hooksFor(s.id);
-  assert.deepEqual(hooks.map((h) => h.type), ["recording.notice_failed", "recording.ended"]);
-  const ended = hooks[1].data;
+  assert.deepEqual(hooks.map((h) => h.type).sort(), ["recording.ended", "recording.notice_failed", "recording.started"]);
+  const started = hooks.find((h) => h.type === "recording.started").data;
+  assert.equal(started.state, "recording");
+  assert.equal(started.startedAt, new Date(NOW + MIN).toISOString(), "the capture start");
+  assert.equal(started.usage, null);
+  const ended = hooks.find((h) => h.type === "recording.ended").data;
   assert.equal(ended.client, "service");
   assert.equal(ended.ownerId, "team-1");
   assert.deepEqual(ended.metadata, { plan: "pro" });

@@ -8,7 +8,7 @@ import { usageTimes, usageView, type RecordingTimes, type RecordingUsage } from 
 
 const log = logger("webhooks");
 
-export type WebhookType = "recording.notice_failed" | "recording.ended" | "recording.failed" | "minutes.ready" | "recording.deleted";
+export type WebhookType = "recording.started" | "recording.notice_failed" | "recording.ended" | "recording.failed" | "minutes.ready" | "recording.deleted";
 export type ApiState = "starting" | "joining" | "waiting" | "recording" | "processing" | "done" | "failed";
 
 /** A recording as the API and webhooks show it. */
@@ -70,7 +70,7 @@ export function recordingView(m: MeetManifest, live?: { state: RecordingState; s
 
 /** One webhook to send, with what its type adds to the Recording. */
 export type WebhookEvent =
-  | { type: "recording.notice_failed" | "recording.ended" | "recording.failed" }
+  | { type: "recording.started" | "recording.notice_failed" | "recording.ended" | "recording.failed" }
   | { type: "minutes.ready"; summaryShort: string; artifacts: readonly Artifact[] }
   | { type: "recording.deleted"; deletedAt: number };
 
@@ -78,6 +78,7 @@ type RecordingEvent = Exclude<WebhookEvent, { type: "recording.deleted" }>;
 
 /** What each webhook about a kept recording tells about usage: the model spend only once it is final. */
 const WEBHOOK_USAGE: Record<RecordingEvent["type"], (u: UsageCounters | undefined) => RecordingUsage | RecordingTimes | null> = {
+  "recording.started": () => null,
   "recording.notice_failed": () => null,
   "recording.ended": usageTimes,
   "recording.failed": usageView,

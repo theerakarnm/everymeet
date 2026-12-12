@@ -174,7 +174,7 @@ It does not use Discord at all.
 
 A program starts a recording with `POST /api/v1/recordings` (see [docs/api.md](docs/api.md)); there is no page or calendar trigger in the engine.
 Accounts, billing, and per-customer limits belong to the hosted service that uses the engine's API, not to the engine.
-The engine reports by signed webhooks (`recording.notice_failed`, `recording.ended`, `minutes.ready`, `recording.failed`, `recording.deleted`); every start needs a webhook URL (`webhookUrl` or `WEBHOOK_URL`).
+The engine reports by signed webhooks (`recording.started`, `recording.notice_failed`, `recording.ended`, `minutes.ready`, `recording.failed`, `recording.deleted`); every start needs a webhook URL (`webhookUrl` or `WEBHOOK_URL`).
 At most `MAX_CONCURRENT_RECORDINGS` Meet recordings run at once (default 2) and only one per Meet call; a further start is refused with `409` or `503`.
 The recorder runs on Cloudflare Containers (`meet/`): a Worker, one Durable Object per recording, and a Playwright Chromium container (standard-2, about $0.08 per recording hour).
 It can also run on your own host instead (see Self-hosted Meet recorder below).
