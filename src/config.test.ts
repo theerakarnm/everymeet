@@ -1,15 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { apiEnabled, meetPageEnabled, parseConfig } from "./config.js";
+import { apiEnabled, parseConfig } from "./config.js";
 import { s3ClientSettings } from "./storage/r2.js";
 
 const mockStorage = {
   STORAGE_ENDPOINT: "https://storage.example.com", STORAGE_BUCKET: "mock-bucket",
   STORAGE_ACCESS_KEY_ID: "mock-access-key-id", STORAGE_SECRET_ACCESS_KEY: "mock-secret-access-key",
 };
-const baseWithoutStorage = {
-  OPENROUTER_API_KEY: "x", PUBLIC_BASE_URL: "https://meet.example.com", SESSION_SECRET: "s".repeat(40),
-};
+const baseWithoutStorage = { OPENROUTER_API_KEY: "x" };
 const base = { ...mockStorage, ...baseWithoutStorage };
 const discord = { DISCORD_TOKEN: "x", DISCORD_CLIENT_ID: "x" };
 const mockR2Aliases = {
@@ -27,12 +25,10 @@ const errorOf = (env: Record<string, string>) => {
   }
 };
 
-test("an engine with only the API needs no Discord app, no email sender, and no allowlist; the /meet page needs both", () => {
+test("an engine with only the API needs no Discord app and no email sender, and Google Meet recording needs API_KEYS", () => {
   const apiOnly = parseConfig({ ...base, ...recorder, API_KEYS: `service:${KEY}` });
-  assert.equal(meetPageEnabled(apiOnly), false);
   assert.equal(apiEnabled(apiOnly), true);
-  assert.match(errorOf({ ...base, ...recorder }), /ALLOWED_EMAILS \(the \/meet page\) or API_KEYS/);
-  assert.match(errorOf({ ...base, ...recorder, ALLOWED_EMAILS: "@example.com" }), /RESEND_API_KEY/);
+  assert.match(errorOf({ ...base, ...recorder }), /API_KEYS: MEET_RECORDER_URL is set but API_KEYS is empty; set API_KEYS or unset MEET_RECORDER_URL/);
   assert.match(errorOf({ ...base, API_KEYS: `service:${KEY}` }), /API_KEYS: the API starts Google Meet recordings/);
   assert.match(errorOf(base), /nothing to run/);
   assert.equal(errorOf({ ...base, DISCORD_TOKEN: "x", DISCORD_CLIENT_ID: "x" }), "", "a Discord-only engine is fine");

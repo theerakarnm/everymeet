@@ -21,13 +21,16 @@ function storeFinished(): string {
   return id;
 }
 
-test("the playback page and the PIN endpoint are gone, even for a finished recording that has a PIN", async () => {
+test("the playback page, the PIN endpoint and the /meet page are gone, even for a finished recording that has a PIN", async () => {
   const id = storeFinished();
   assert.equal((await app.request(`/m/${id}`)).status, 404);
   assert.equal((await app.request(`/m/${id}`, { method: "POST", body: new URLSearchParams({ pin: "123456" }) })).status, 404);
   assert.equal((await app.request(`/m/${id}/file/audio`)).status, 404);
   const pin = await app.request(`/api/v1/recordings/${id}/pin`, { method: "POST", headers: { authorization: `Bearer ${"k".repeat(40)}` } });
   assert.equal(pin.status, 404);
+  assert.equal((await app.request("/meet")).status, 404);
+  const login = await app.request("/meet/login", { method: "POST", body: new URLSearchParams({ email: "someone@example.com" }) });
+  assert.equal(login.status, 404);
 });
 
 test("health check and security headers", async () => {

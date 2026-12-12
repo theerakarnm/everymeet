@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { parseApiKeys } from "./api/clients.js";
 import { parseOrigins, webhookProtocolOk } from "./api/webhook-url.js";
-import { invalidAllowlistEntries, parseAllowlist } from "./util/email.js";
 import { logger } from "./util/log.js";
 
 const bool = z
@@ -41,13 +40,9 @@ const schema = z.object({
   SUMMARY_MODEL_FALLBACK: z.string().default("openai/gpt-6.1-sol-pro"),
   TRANSCRIBE_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(4),
 
-  /** Public HTTPS origin of the /meet page and its email links, e.g. https://meet.example.com */
-  PUBLIC_BASE_URL: z.url(),
   /** Where people who use this engine's pages get its source (AGPL section 13); point it at your fork if you change the code. */
   SOURCE_CODE_URL: z.preprocess(blank, z.url().default("https://github.com/theerakarnm/everymeet")),
   WEB_PORT: z.coerce.number().int().default(8787),
-  /** Long random string used to sign /meet login cookies. */
-  SESSION_SECRET: z.string().min(32),
   /** Set true when running behind Nginx so the client IP is read from X-Forwarded-For. */
   TRUST_PROXY: bool,
 
@@ -74,14 +69,6 @@ const schema = z.object({
   MEET_AUTH_STATE_FILE: z.preprocess(blank, z.string().optional()),
   /** A Google Meet recording ends after this many minutes. */
   MEET_MAX_DURATION_MIN: z.coerce.number().positive().max(MEET_MAX_DURATION_LIMIT_MIN).default(240),
-  /** Who may sign in on /meet and whose calendar events are recorded: addresses and whole domains as "@example.com", comma separated. */
-  ALLOWED_EMAILS: z.preprocess(blank, z.string().optional()).transform(parseAllowlist),
-  /** Login emails in 24 hours, all addresses together, so the Resend quota is left for the minutes. */
-  MEET_LOGIN_MAIL_DAILY_CAP: z.coerce.number().int().min(1).default(300),
-  /** The bot Google account people invite; it never gets the minutes. Needed for calendar starts. */
-  MEET_BOT_EMAIL: z.preprocess(blank, z.email().optional()).transform((v) => v?.toLowerCase()),
-  /** The bot account's "Secret address in iCal format". A secret: never log it. Calendar starts are off when unset. */
-  CALENDAR_ICAL_URL: z.preprocess(blank, z.url().optional()),
   /** Resend API key with "Sending access" for the sender's domain. A secret: never log it. */
   RESEND_API_KEY: z.preprocess(blank, z.string().startsWith("re_").optional()),
   /** Sender on a domain verified in Resend, e.g. minutes@mail.example.com. */
@@ -111,31 +98,15 @@ const schema = z.object({
   };
   need(!c.DISCORD_TOKEN === !c.DISCORD_CLIENT_ID, "DISCORD_CLIENT_ID", "set DISCORD_TOKEN and DISCORD_CLIENT_ID together");
   need(c.DISCORD_TOKEN || c.MEET_RECORDER_URL, "DISCORD_TOKEN", "nothing to run: set DISCORD_TOKEN (Discord /record) or MEET_RECORDER_URL (Google Meet)");
-  const meetPage = c.ALLOWED_EMAILS.emails.length + c.ALLOWED_EMAILS.domains.length > 0;
   const api = c.API_KEYS.keys.length > 0;
   need(!c.MEET_RECORDER_URL === !c.MEET_RECORDER_TOKEN, "MEET_RECORDER_TOKEN", "set MEET_RECORDER_URL and MEET_RECORDER_TOKEN together");
-  if (c.MEET_RECORDER_URL) {
-    need(meetPage || api, "ALLOWED_EMAILS", "Google Meet recording needs ALLOWED_EMAILS (the /meet page) or API_KEYS (the API)");
-    if (meetPage) {
-      // The /meet page sends login links, and its recordings report by email only.
-      need(c.RESEND_API_KEY, "RESEND_API_KEY", "the Google Meet page sends login links and minutes by email: set RESEND_API_KEY");
-      need(c.EMAIL_FROM, "EMAIL_FROM", "the Google Meet page sends login links and minutes by email: set EMAIL_FROM");
-    }
-  }
+  if (c.MEET_RECORDER_URL) need(api, "API_KEYS", "MEET_RECORDER_URL is set but API_KEYS is empty; set API_KEYS or unset MEET_RECORDER_URL");
   if (api) need(c.MEET_RECORDER_URL, "API_KEYS", "the API starts Google Meet recordings: set MEET_RECORDER_URL and MEET_RECORDER_TOKEN");
   for (const i of c.API_KEYS.invalid) {
     need(false, "API_KEYS", `entry ${i} is not <name>:<key> (name: a-z, 0-9, -, up to 32; key: at least 32 of A-Z a-z 0-9 _ -, used once)`);
   }
   if (c.WEBHOOK_URL || c.WEBHOOK_ALLOWED_ORIGINS.origins.length > 0) need(c.WEBHOOK_SECRET, "WEBHOOK_SECRET", "webhooks are signed: set WEBHOOK_SECRET");
   for (const bad of c.WEBHOOK_ALLOWED_ORIGINS.invalid) need(false, "WEBHOOK_ALLOWED_ORIGINS", `"${bad}" is not a URL`);
-  if (c.CALENDAR_ICAL_URL) {
-    need(c.MEET_RECORDER_URL, "CALENDAR_ICAL_URL", "calendar starts need MEET_RECORDER_URL and MEET_RECORDER_TOKEN");
-    need(c.MEET_BOT_EMAIL, "MEET_BOT_EMAIL", "calendar starts need MEET_BOT_EMAIL");
-    need(meetPage, "ALLOWED_EMAILS", "calendar starts record only organizers on ALLOWED_EMAILS: set ALLOWED_EMAILS");
-  }
-  for (const bad of invalidAllowlistEntries(c.ALLOWED_EMAILS)) {
-    need(false, "ALLOWED_EMAILS", `"${bad}" is neither an email address nor an @domain`);
-  }
 });
 
 export type Config = z.infer<typeof schema> & {
@@ -187,10 +158,6 @@ export function config(): Config {
   }
   return cached;
 }
-
-/** The /meet page runs when Google Meet recording is configured and someone may sign in. */
-export const meetPageEnabled = (c: Config = config()): boolean =>
-  !!c.MEET_RECORDER_URL && c.ALLOWED_EMAILS.emails.length + c.ALLOWED_EMAILS.domains.length > 0;
 
 /** /api/v1 runs when at least one API key is configured. */
 export const apiEnabled = (c: Config = config()): boolean => c.API_KEYS.keys.length > 0;

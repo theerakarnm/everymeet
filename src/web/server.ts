@@ -1,15 +1,14 @@
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { HTTPException } from "hono/http-exception";
-import { apiEnabled, config, meetPageEnabled } from "../config.js";
+import { apiEnabled, config } from "../config.js";
 import { apiRoutes } from "../api/routes.js";
+import type { StartMeet } from "../meet/session.js";
 import { logger } from "../util/log.js";
-import { meetRoutes, type MeetRouteDeps } from "./meet-routes.js";
-import { page } from "./templates.js";
 
 const log = logger("web");
 
-export function createApp(deps: MeetRouteDeps): Hono {
+export function createApp(deps: { startMeet: StartMeet }): Hono {
   const app = new Hono();
 
   app.use("*", async (c, next) => {
@@ -18,20 +17,15 @@ export function createApp(deps: MeetRouteDeps): Hono {
     c.header("X-Frame-Options", "DENY");
     c.header("X-Content-Type-Options", "nosniff");
     c.header("Referrer-Policy", "no-referrer");
-    c.header(
-      "Content-Security-Policy",
-      "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; media-src 'self' https:; form-action 'self'; base-uri 'none'",
-    );
+    c.header("Content-Security-Policy", "default-src 'none'; base-uri 'none'; form-action 'none'");
   });
 
   app.get("/healthz", (c) => c.text("ok"));
 
-  // Google Meet recording page; its routes run after the security-header middleware above.
-  if (meetPageEnabled()) app.route("/meet", meetRoutes(deps));
-  // The HTTP API (docs/api.md); also under the security headers above.
+  // The HTTP API (docs/api.md); its routes run after the security-header middleware above.
   if (apiEnabled()) app.route("/api/v1", apiRoutes(deps));
 
-  app.notFound((c) => c.html(page.notFound(), 404));
+  app.notFound((c) => c.text("Not found", 404));
   app.onError((err, c) => {
     if (err instanceof HTTPException) return err.getResponse();
     log.error("request failed", err);
@@ -40,7 +34,7 @@ export function createApp(deps: MeetRouteDeps): Hono {
   return app;
 }
 
-export function startWebServer(deps: MeetRouteDeps): void {
+export function startWebServer(deps: { startMeet: StartMeet }): void {
   const port = config().WEB_PORT;
   serve({ fetch: createApp(deps).fetch, port });
   log.info(`HTTP server listening on :${port}`);

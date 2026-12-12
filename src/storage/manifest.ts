@@ -75,10 +75,11 @@ export interface ApiOwner {
 export interface MeetInfo {
   url: string;
   code: string;
-  /** The calendar event title, or "Google Meet <code>" for a start on the web page. */
+  /** The start request's title, or "Google Meet <code>". */
   title: string;
+  /** New recordings start only over the API; older builds also started them from the /meet page and calendar invitations. */
   trigger: "calendar" | "web" | "api";
-  /** Calendar organizer, web starter, or the API's delivery.starter; failure emails go here. Absent only for API recordings in webhook mode. */
+  /** The API's delivery.starter (older builds: calendar organizer or web starter); failure emails go here. Absent for API recordings in webhook mode. */
   startedBy?: string;
   /** Who gets the minutes by email: lowercase, unique, includes startedBy when set, never the bot account. */
   recipients: string[];
