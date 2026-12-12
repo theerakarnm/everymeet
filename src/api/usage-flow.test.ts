@@ -66,7 +66,10 @@ const segment = (() => {
   return readFileSync(flac);
 })();
 
-/** Starts a recording over the API; the recorder reports the end 5 s later (with the segment unless `nothingRecorded`). */
+/**
+ * Starts a recording over the API; the recorder reports the end 5 s later, with the segment and 3 people besides the bot
+ * unless `nothingRecorded`, whose status has no count like that of an older recorder.
+ */
 async function record(ownerId: string, o: { nothingRecorded?: boolean } = {}): Promise<string> {
   const started = await app.request("/api/v1/recordings", {
     method: "POST",
@@ -82,7 +85,7 @@ async function record(ownerId: string, o: { nothingRecorded?: boolean } = {}): P
     r2.set(keys.segment(id, "meet", 0), segment);
     worker.recordings.get(id)!.status = {
       state: "ended", captureStartedAt: NOW + 60_000, consentPosted: true,
-      segments: [{ index: 0, samples: SAMPLE_RATE * 20 }], end: { reason: "alone", leftCleanly: true },
+      segments: [{ index: 0, samples: SAMPLE_RATE * 20 }], end: { reason: "alone", leftCleanly: true }, participants: 3,
     };
   }
   mock.timers.tick(5_000);
@@ -106,7 +109,7 @@ async function webhooksOf(id: string): Promise<Record<string, any>> {
 const BILLED_USAGE = {
   recordedSeconds: 20,
   speechSeconds: 3.4,
-  participants: null,
+  participants: 3,
   recorderSeconds: 5,
   transcription: { calls: 1, audioSeconds: 3.4, costUsd: 0.012346 },
   summary: { calls: 2, inputTokens: 1300, outputTokens: 250, costUsd: 0.1875 },
@@ -126,14 +129,14 @@ test("a processed recording shows its usage in the API and in minutes.ready; rec
     assert.equal(savedManifest(id).usage.transcription.costUsd, 0.0123456789, "the manifest keeps the raw cost");
 
     const hooks = await webhooksOf(id);
-    assert.deepEqual(hooks["recording.ended"].usage, { recordedSeconds: 20, participants: null, recorderSeconds: 5 });
+    assert.deepEqual(hooks["recording.ended"].usage, { recordedSeconds: 20, participants: 3, recorderSeconds: 5 });
     assert.deepEqual(hooks["minutes.ready"].usage, usage);
   } finally {
     mock.timers.reset();
   }
 });
 
-test("failed processing reports its spend in recording.failed, and a rerun after a crash replaces it and keeps the recorder time", async () => {
+test("failed processing reports its spend in recording.failed, and a rerun after a crash replaces it and keeps what the recorder reported", async () => {
   mock.timers.enable({ apis: ["setInterval", "Date"], now: NOW });
   try {
     billing = { ...BILLED, failSummary: true };
@@ -164,7 +167,7 @@ test("failed processing reports its spend in recording.failed, and a rerun after
   }
 });
 
-test("a recording where nothing was recorded reports its recorder time in recording.failed", async () => {
+test("a recording where nothing was recorded reports its recorder time in recording.failed, and no count from the recorder stays null", async () => {
   mock.timers.enable({ apis: ["setInterval", "Date"], now: NOW });
   try {
     const id = await record("team-1", { nothingRecorded: true });

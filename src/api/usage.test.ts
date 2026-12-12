@@ -19,6 +19,13 @@ test("the usage view rounds costs to 6 and seconds to 3 decimals, and says null 
   });
 });
 
+test("the usage view shows the most people in the call besides the bot once the recorder reported it", () => {
+  const spend = { transcription: { calls: 0, audioSeconds: 0, costUsd: 0 }, summary: { calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 } };
+  assert.equal(usageView({ ...spend, participants: 4 })!.participants, 4);
+  assert.equal(usageView({ ...spend, participants: 0 })!.participants, 0, "nobody joined, which is not unknown");
+  assert.deepEqual(usageTimes({ ...spend, recordedSeconds: 20, participants: 4 }), { recordedSeconds: 20, participants: 4 });
+});
+
 test("a recording from before usage was metered has no usage, in the view and in the ended webhook", () => {
   assert.equal(usageView(undefined), null);
   assert.equal(usageTimes(undefined), null);

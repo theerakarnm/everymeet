@@ -77,8 +77,8 @@ export class RecorderCore {
   async status(): Promise<RecordingStatus | undefined> {
     const r = await this.p.load();
     if (!r) return undefined;
-    const { state, captureStartedAt, consentPosted, segments, end } = r;
-    return { state, captureStartedAt, consentPosted, segments, end };
+    const { state, captureStartedAt, consentPosted, segments, end, participants } = r;
+    return { state, captureStartedAt, consentPosted, segments, end, participants };
   }
 
   async stop(): Promise<boolean> {
@@ -108,6 +108,8 @@ export class RecorderCore {
         r.consentPosted = e.consentPosted;
         break;
       case "heartbeat":
+        // The People count includes the bot, and 0 means it could not be read (bot/rules.ts).
+        if (e.participants) r.participants = Math.max(r.participants ?? 0, e.participants - 1);
         break;
       case "ended":
         await this.finish(r, e.reason, e.detail, e.leftCleanly);

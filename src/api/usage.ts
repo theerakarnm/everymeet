@@ -5,8 +5,8 @@ import { totalCostUsd, type UsageCounters } from "../pipeline/usage.js";
 const recordingUsageSchema = z.object({
   recordedSeconds: z.number().nullable(),
   speechSeconds: z.number().nullable(),
-  /** Always null: the recorder does not report how many people took part yet. */
-  participants: z.null(),
+  /** Most people in the call at once besides the recorder bot; null when the recorder did not report it. */
+  participants: z.number().nullable(),
   /** Absent until the recorder reported the end. */
   recorderSeconds: z.number().optional(),
   storageBytes: z.number().nullable(),
@@ -28,7 +28,7 @@ const recorderSeconds = (u: UsageCounters) => (u.recorderSeconds === undefined ?
 /** Null for a manifest written before usage was metered. */
 export function usageTimes(u: UsageCounters | undefined): RecordingTimes | null {
   if (!u) return null;
-  return { recordedSeconds: seconds(u.recordedSeconds), participants: null, ...recorderSeconds(u) };
+  return { recordedSeconds: seconds(u.recordedSeconds), participants: u.participants ?? null, ...recorderSeconds(u) };
 }
 
 /** Null for a manifest written before usage was metered; costs are rounded here only, the manifest keeps raw sums. */
@@ -38,7 +38,7 @@ export function usageView(u: UsageCounters | undefined): RecordingUsage | null {
   return {
     recordedSeconds: seconds(u.recordedSeconds),
     speechSeconds: seconds(u.speechSeconds),
-    participants: null,
+    participants: u.participants ?? null,
     ...recorderSeconds(u),
     storageBytes: u.storageBytes ?? null,
     transcription: { calls: t.calls, audioSeconds: rounded(t.audioSeconds, 3), costUsd: usd(t.costUsd) },

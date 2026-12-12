@@ -161,3 +161,15 @@ test("a runner that exits without reporting the end, or a container that cannot 
     leftCleanly: false,
   });
 });
+
+test("heartbeats report the most people seen at once besides the bot; a count that could not be read changes nothing", async () => {
+  const { core } = fakePorts();
+  await core.start("rec1", job);
+  await core.event({ type: "heartbeat" });
+  assert.equal((await core.status())!.participants, undefined, "no count read yet");
+  await core.event({ type: "heartbeat", participants: 1 });
+  assert.equal((await core.status())!.participants, 0, "only the bot");
+  for (const people of [4, 2, 0]) await core.event({ type: "heartbeat", participants: people });
+  await core.event({ type: "ended", reason: "alone", leftCleanly: true });
+  assert.equal((await core.status())!.participants, 3);
+});
