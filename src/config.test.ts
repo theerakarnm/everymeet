@@ -104,3 +104,14 @@ test("a missing or wrong storage setting is named in the boot error", () => {
     assert.match(errorOf({ ...base, ...discord, STORAGE_ENDPOINT: bad }), /STORAGE_ENDPOINT/, bad);
   }
 });
+
+test("artifact links last 900 s unless ARTIFACT_URL_TTL_SEC sets 60 s to 7 days, and anything else stops the boot", () => {
+  const withApi = { ...base, ...recorder, API_KEYS: `service:${KEY}` };
+  assert.equal(parseConfig(withApi).ARTIFACT_URL_TTL_SEC, 900);
+  assert.equal(parseConfig({ ...withApi, ARTIFACT_URL_TTL_SEC: "" }).ARTIFACT_URL_TTL_SEC, 900);
+  assert.equal(parseConfig({ ...withApi, ARTIFACT_URL_TTL_SEC: "60" }).ARTIFACT_URL_TTL_SEC, 60);
+  assert.equal(parseConfig({ ...withApi, ARTIFACT_URL_TTL_SEC: "604800" }).ARTIFACT_URL_TTL_SEC, 604_800);
+  for (const bad of ["59", "604801", "90.5", "soon"]) {
+    assert.match(errorOf({ ...withApi, ARTIFACT_URL_TTL_SEC: bad }), /Invalid environment configuration[\s\S]*ARTIFACT_URL_TTL_SEC/, bad);
+  }
+});

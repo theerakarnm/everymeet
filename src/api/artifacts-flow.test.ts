@@ -19,6 +19,7 @@ const openRouterFetch = globalThis.fetch;
 globalThis.fetch = ((url: string, init?: RequestInit) =>
   (new URL(url).host === "meet-recorder.example.com" ? recorderFetch : openRouterFetch)(url, init)) as typeof fetch;
 process.env.TRUST_PROXY = "true";
+process.env.ARTIFACT_URL_TTL_SEC = "1200";
 const { createApp } = await import("../web/server.js");
 const { MeetSession } = await import("../meet/session.js");
 const { processMeeting } = await import("../pipeline/run.js");
@@ -94,6 +95,44 @@ test("minutes.ready lists the recording's files with type and size, and carries 
     const { pin } = JSON.parse(r2.get(keys.manifest(id))!.toString("utf8"));
     assert.ok(!("pin" in JSON.parse(body).data) && !body.includes(pin.hash), "no PIN");
     assert.ok(!body.includes(SPOKEN), "no transcript text");
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("artifacts are not ready before the minutes, then give the summaries, the transcript and audio links that expire after the configured time", async () => {
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: NOW });
+  try {
+    const running = await record("team-files", { keepRunning: true });
+    const early = await api(`/recordings/${running}/artifacts`);
+    assert.equal(early.status, 409);
+    assert.equal((await early.json()).error.code, "not_ready");
+    worker.recordings.get(running)!.status = { state: "ended", segments: [], end: { reason: "not_admitted", leftCleanly: true } };
+    mock.timers.tick(5_000);
+    await flush(20);
+
+    const id = await record("team-files");
+    const res = await api(`/recordings/${id}/artifacts`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(body, {
+      id,
+      summaryFull: "# สรุปการประชุม\nทดสอบ",
+      summaryShort: "**ภาพรวม:** ทดสอบ",
+      transcript: [{ start: 1.1, end: 3.8, text: SPOKEN }],
+      audio: [{
+        name: "meeting.mp3",
+        contentType: "audio/mpeg",
+        bytes: size(keys.mixed(id)),
+        url: `https://r2.example.com/${keys.mixed(id)}?X-Amz-Expires=1200&X-Amz-Signature=test`,
+        expiresAt: new Date(Date.now() + 1_200_000).toISOString(),
+      }],
+    });
+
+    r2.delete(keys.transcriptJson(id));
+    assert.equal((await (await api(`/recordings/${id}/artifacts`)).json()).transcript, null, "a recording from before transcript.json");
+    assert.equal((await api(`/recordings/${id}/artifacts`, { auth: `Bearer ${"o".repeat(40)}` })).status, 404, "another client's recording");
+    assert.equal((await api("/recordings/not-an-id/artifacts")).status, 404);
   } finally {
     mock.timers.reset();
   }
