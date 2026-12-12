@@ -1,9 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mockEmail, mockR2 } from "../test/setup.js";
+import { mockR2 } from "../test/setup.js";
 
 mockR2();
-mockEmail();
 process.env.API_RATE_LIMIT_PER_MIN = "3";
 const { createApp } = await import("../web/server.js");
 const app = createApp({ startMeet: async () => { throw new Error("not used"); } });

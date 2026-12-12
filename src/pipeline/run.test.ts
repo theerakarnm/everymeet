@@ -8,12 +8,10 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ChannelType, Collection } from "discord.js";
-import { chatReply, dataDir, flush, mockEmail, mockOpenRouter, mockR2, r2, r2Text, sentEmails, type OpenRouterCall } from "../test/setup.js";
+import { chatReply, dataDir, flush, mockOpenRouter, mockR2, r2, r2Text, type OpenRouterCall } from "../test/setup.js";
 
 let failLists = false;
 mockR2({ failLists: () => failLists });
-let failEmailTo = (_to: string) => false;
-mockEmail({ fail: (to) => failEmailTo(to) });
 const { processMeeting, recoverUnfinished } = await import("./run.js");
 const { loadLocal, saveLocal, meetingDir } = await import("../storage/manifest.js");
 const { keys } = await import("../storage/keys.js");
@@ -291,9 +289,8 @@ function meetRecording(o: { silent?: boolean } = {}) {
       url: "https://meet.google.com/abc-defg-hij",
       code: "abc-defg-hij",
       title: "Weekly standup",
-      trigger: "calendar" as const,
-      startedBy: "alice@planthia.test",
-      recipients: ["alice@planthia.test", "bob@example.com"],
+      trigger: "api" as const,
+      api: { client: "service", ownerId: "team-1", metadata: { plan: "pro" }, webhookUrl: "https://service.example.com/hooks/everymeet" },
     },
     startedAt,
     endedAt: startedAt + 20_000,
@@ -305,7 +302,6 @@ function meetRecording(o: { silent?: boolean } = {}) {
 }
 
 test("a Google Meet recording stored only in R2 gets speech detection, unnamed unjoined lines and no per-speaker track", async () => {
-  sentEmails.length = 0;
   const m = meetRecording();
   const id = m.id;
   const calls = mockOpenRouter((call) => {
@@ -342,71 +338,38 @@ test("a Google Meet recording stored only in R2 gets speech detection, unnamed u
     { start: sec(9.8), end: sec(12.2) },
   ]);
   assert.equal(posts.length, 0, "a Meet recording posts nothing in Discord");
-  assert.deepEqual(sentEmails.map((e) => e.to), ["alice@planthia.test", "bob@example.com"]);
-  const mail = sentEmails[0]!;
-  assert.equal(mail.subject, "สรุปการประชุม - Weekly standup");
-  assert.ok(mail.text.includes(SHORT));
   assert.match(fullPrompt, /Google Meet "Weekly standup"/);
 });
 
-test("a Meet minutes email that one recipient cannot get still reaches the others", async () => {
-  const m = meetRecording();
-  sentEmails.length = 0;
-  failEmailTo = (to) => to === "bob@example.com";
-  try {
-    mockOpenRouter((call) =>
-      call.path === "/audio/transcriptions"
-        ? Response.json({ text: "", segments: [{ start: 0.3, end: 3, text: "สวัสดีครับ" }] })
-        : chatReply(call.body.max_tokens <= 2_000 ? SHORT : FULL),
-    );
-    await processMeeting(discord([]).client, m as any);
-  } finally {
-    failEmailTo = () => false;
-  }
-  assert.deepEqual(sentEmails.map((e) => e.to), ["alice@planthia.test"]);
-  assert.equal(manifestIn(m.id).status, "done");
-});
+const queued = (id: string) => pendingWebhooks().map((e) => JSON.parse(e.body)).filter((b) => b.data.id === id);
 
-test("a Meet recording where nobody spoke emails only the organizer", async () => {
+test("a Meet recording where nobody spoke is done without model calls and says so in minutes.ready", async () => {
   const m = meetRecording({ silent: true });
-  sentEmails.length = 0;
   const calls = mockOpenRouter(() => chatReply("unused"));
   await processMeeting(discord([]).client, m as any);
   assert.equal(calls.length, 0, "nothing to transcribe or summarize");
-  assert.deepEqual(sentEmails.map((e) => e.to), ["alice@planthia.test"]);
-  assert.match(sentEmails[0]!.text, /ไม่พบเสียงพูด/);
   assert.equal(manifestIn(m.id).status, "done");
+  assert.match(queued(m.id).find((b) => b.type === "minutes.ready")!.data.summaryShort, /ไม่พบเสียงพูด/);
 });
 
-const apiMeet = (delivery: "email" | "webhook", o: { silent?: boolean } = {}) => {
-  const m = meetRecording(o);
-  const api = { client: "service", ownerId: "team-1", metadata: { plan: "pro" }, delivery, webhookUrl: "https://service.example.com/hooks/everymeet" };
-  return delivery === "webhook"
-    ? { ...m, meet: { ...m.meet, trigger: "api" as const, startedBy: undefined, recipients: [], api } }
-    : { ...m, meet: { ...m.meet, trigger: "api" as const, api } };
-};
-
-test("a Google Meet API recording in webhook mode emails nobody and queues minutes.ready with the short summary but no PIN or playback link", async () => {
-  const m = apiMeet("webhook");
-  sentEmails.length = 0;
+test("a Google Meet API recording queues minutes.ready with the short summary but no PIN or playback link", async () => {
+  const m = meetRecording();
   mockOpenRouter((call) =>
     call.path === "/audio/transcriptions"
       ? Response.json({ text: "", segments: [{ start: 0.3, end: 3, text: "สวัสดีครับ" }] })
       : chatReply(call.body.max_tokens <= 2_000 ? SHORT : FULL),
   );
   await processMeeting(discord([]).client, m as any);
-  assert.deepEqual(sentEmails, []);
   assert.equal(manifestIn(m.id).status, "done");
-  const ready = pendingWebhooks().map((e) => JSON.parse(e.body)).find((b) => b.data.id === m.id && b.type === "minutes.ready")!;
+  const ready = queued(m.id).find((b) => b.type === "minutes.ready")!;
   assert.equal(ready.data.state, "done");
   assert.equal(ready.data.summaryShort, SHORT);
   assert.equal("playbackUrl" in ready.data, false);
   assert.equal("pin" in ready.data, false);
 });
 
-test("a Google Meet API recording whose processing fails queues recording.failed and, in email mode, emails the starter", async () => {
-  const m = apiMeet("email");
-  sentEmails.length = 0;
+test("a Google Meet API recording whose processing fails queues recording.failed", async () => {
+  const m = meetRecording();
   mockOpenRouter((call) =>
     call.path === "/audio/transcriptions"
       ? Response.json({ text: "", segments: [{ start: 0.3, end: 3, text: "สวัสดีครับ" }] })
@@ -414,12 +377,10 @@ test("a Google Meet API recording whose processing fails queues recording.failed
   );
   await processMeeting(discord([]).client, m as any);
   assert.equal(manifestIn(m.id).status, "failed");
-  const failed = pendingWebhooks().map((e) => JSON.parse(e.body)).find((b) => b.data.id === m.id)!;
+  const failed = queued(m.id)[0]!;
   assert.equal(failed.type, "recording.failed");
   assert.equal(failed.data.state, "failed");
   assert.ok(failed.data.error);
-  assert.deepEqual(sentEmails.map((e) => e.to), ["alice@planthia.test"]);
-  assert.match(sentEmails[0]!.subject, /ประมวลผลบันทึกการประชุมไม่สำเร็จ/);
 });
 
 const STT_ANSWER = { text: "", segments: [{ start: 0.3, end: 3, text: "สวัสดีครับ" }] };
@@ -541,7 +502,7 @@ test("a storage listing error on the failure path does not hide why processing f
   assert.match(failed.error, /All summary models failed/);
   assert.equal(failed.usage.storageBytes, undefined);
   assert.deepEqual(failed.usage.transcription, ONE_RUN.transcription);
-  assert.ok(sentEmails.some((e) => /ประมวลผลบันทึกการประชุมไม่สำเร็จ/.test(e.subject)), "the failure is still reported");
+  assert.deepEqual(queued(m.id).map((b) => b.type), ["recording.failed"], "the failure is still reported");
 });
 
 test("a summary answer without token counts leaves the token sums unknown, not zero", async () => {

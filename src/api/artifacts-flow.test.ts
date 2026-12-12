@@ -3,11 +3,10 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { dataDir, fakeMeetRecorder, flush, mockEmail, mockOpenRouter, mockR2, mockWebhooks, r2, sentWebhooks } from "../test/setup.js";
+import { dataDir, fakeMeetRecorder, flush, mockOpenRouter, mockR2, mockWebhooks, r2, sentWebhooks } from "../test/setup.js";
 
 let deleteFails: (key: string) => boolean = () => false;
 mockR2({ failDeletes: (key) => deleteFails(key) });
-mockEmail();
 mockWebhooks();
 const worker = fakeMeetRecorder();
 const recorderFetch = globalThis.fetch;
@@ -56,7 +55,7 @@ async function record(ownerId: string, o: { keepRunning?: boolean } = {}): Promi
   const started = await app.request("/api/v1/recordings", {
     method: "POST",
     headers: { authorization: SERVICE, "content-type": "application/json" },
-    body: JSON.stringify({ meetUrl: "https://meet.google.com/abc-defg-hij", ownerId, delivery: { mode: "webhook" } }),
+    body: JSON.stringify({ meetUrl: "https://meet.google.com/abc-defg-hij", ownerId }),
   });
   assert.equal(started.status, 201);
   const { id } = await started.json();
@@ -313,4 +312,51 @@ test("a recording that never got an end time was not counted by /usage, so its d
   } finally {
     mock.timers.reset();
   }
+});
+
+test("a manifest of an older build with a PIN hash, a starter, recipients and a calendar trigger still reads, lists, serves, counts and deletes, and none of those fields leaves the engine", async () => {
+  const id = newSessionId();
+  const startedAt = Date.UTC(2026, 10, 20, 3);
+  const old = {
+    id, startedAt, endedAt: startedAt + 60_000, heartbeatAt: startedAt + 60_000, status: "done", endCode: "alone", endReason: "จบ",
+    pin: { salt: "old-pin-salt-value", hash: "old-pin-hash-value" },
+    participants: { meet: { displayName: "เสียงรวมจาก Google Meet", utterances: [], segments: [0], uploaded: [0] } },
+    outputs: { mixed: keys.mixed(id) },
+    meet: {
+      url: "https://meet.google.com/abc-defg-hij", code: "abc-defg-hij", title: "Weekly", trigger: "calendar",
+      startedBy: "organizer@example.com", recipients: ["organizer@example.com", "guest@example.com"],
+      api: { client: "service", ownerId: "team-old", metadata: {}, delivery: "email", webhookUrl: "https://service.example.com/hooks/everymeet" },
+    },
+    usage: { recordedSeconds: 60, speechSeconds: 30, transcription: { calls: 1, audioSeconds: 30, costUsd: 0.1 }, summary: { calls: 2, inputTokens: 10, outputTokens: 5, costUsd: 0.05 } },
+  };
+  r2.set(keys.manifest(id), Buffer.from(JSON.stringify(old)));
+  r2.set(keys.ownerIndex("service", "team-old", startedAt, id), Buffer.alloc(0));
+  r2.set(keys.mixed(id), Buffer.from("mp3"));
+  r2.set(keys.summaryShort(id), Buffer.from("สรุปสั้น"));
+  r2.set(keys.transcriptJson(id), Buffer.from(JSON.stringify([{ start: 1, end: 2, text: "สวัสดี" }])));
+  const leaks = (text: string) => ["old-pin", "organizer@example.com", "guest@example.com", "delivery", "startedBy", "recipients"].filter((s) => text.includes(s));
+  const read = async (path: string, init: { method?: string } = {}) => {
+    const res = await api(path, init);
+    const text = await res.text();
+    assert.deepEqual(leaks(text), [], path);
+    return { status: res.status, text };
+  };
+  const usage = `/usage?ownerId=team-old&from=2026-11-20T00:00:00Z&to=2026-11-21T00:00:00Z`;
+
+  assert.equal(JSON.parse((await read(`/recordings/${id}`)).text).state, "done");
+  assert.deepEqual(JSON.parse((await read("/recordings?ownerId=team-old")).text).items.map((r: { id: string }) => r.id), [id]);
+  assert.equal(JSON.parse((await read(`/recordings/${id}/artifacts`)).text).summaryShort, "สรุปสั้น");
+  const before = JSON.parse((await read(usage)).text);
+  assert.equal(before.count, 1);
+  assert.equal(before.recordedSeconds, 60);
+
+  sentWebhooks.length = 0;
+  assert.equal((await read(`/recordings/${id}`, { method: "DELETE" })).status, 204);
+  assert.deepEqual(JSON.parse((await read(usage)).text), before, "the tombstone keeps the numbers");
+  const [tombstone] = keysUnder(keys.usageTombstonePrefix("service", "team-old"));
+  assert.deepEqual(leaks(r2.get(tombstone!)!.toString("utf8")), []);
+  await deliverDue();
+  const bodies = sentWebhooks.map((w) => w.body).filter((b) => JSON.parse(b).data.id === id);
+  assert.deepEqual(bodies.map((b) => JSON.parse(b).type), ["recording.deleted"]);
+  for (const b of bodies) assert.deepEqual(leaks(b), []);
 });

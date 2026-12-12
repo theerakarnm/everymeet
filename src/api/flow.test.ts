@@ -3,10 +3,9 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chatReply, dataDir, fakeMeetRecorder, flush, mockEmail, mockOpenRouter, mockR2, mockWebhooks, r2, sentEmails, sentWebhooks } from "../test/setup.js";
+import { chatReply, dataDir, fakeMeetRecorder, flush, mockOpenRouter, mockR2, mockWebhooks, r2, sentWebhooks } from "../test/setup.js";
 
 mockR2();
-mockEmail();
 mockWebhooks();
 const worker = fakeMeetRecorder();
 const recorderFetch = globalThis.fetch;
@@ -33,13 +32,13 @@ let processing: Promise<void> | undefined;
 const app = createApp({ startMeet: (meet) => MeetSession.start(meet, (m) => { processing = processMeeting({} as any, m); }) });
 const auth = { authorization: `Bearer ${"k".repeat(40)}`, "content-type": "application/json" };
 
-test("API start to minutes: webhooks are signed and nobody is emailed", async () => {
+test("API start to minutes: webhooks are signed", async () => {
   mock.timers.enable({ apis: ["setInterval", "Date"], now: NOW });
   try {
     const started = await app.request("/api/v1/recordings", {
       method: "POST",
       headers: auth,
-      body: JSON.stringify({ meetUrl: "https://meet.google.com/abc-defg-hij", ownerId: "team-1", delivery: { mode: "webhook" } }),
+      body: JSON.stringify({ meetUrl: "https://meet.google.com/abc-defg-hij", ownerId: "team-1" }),
     });
     assert.equal(started.status, 201);
     const { id } = await started.json();
@@ -73,7 +72,6 @@ test("API start to minutes: webhooks are signed and nobody is emailed", async ()
       assert.equal(w.url, "https://service.example.com/hooks/everymeet");
     }
     assert.equal(bodies.find((b) => b.type === "minutes.ready").data.summaryShort, "**ภาพรวม:** ทดสอบ");
-    assert.deepEqual(sentEmails, []);
   } finally {
     mock.timers.reset();
   }

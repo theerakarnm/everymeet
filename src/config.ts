@@ -69,10 +69,6 @@ const schema = z.object({
   MEET_AUTH_STATE_FILE: z.preprocess(blank, z.string().optional()),
   /** A Google Meet recording ends after this many minutes. */
   MEET_MAX_DURATION_MIN: z.coerce.number().positive().max(MEET_MAX_DURATION_LIMIT_MIN).default(240),
-  /** Resend API key with "Sending access" for the sender's domain. A secret: never log it. */
-  RESEND_API_KEY: z.preprocess(blank, z.string().startsWith("re_").optional()),
-  /** Sender on a domain verified in Resend, e.g. minutes@mail.example.com. */
-  EMAIL_FROM: z.preprocess(blank, z.email().optional()),
   /** API clients as name:key pairs, comma separated; a name may appear twice to rotate its key. /api/v1 is off when unset. Secrets: never log them. */
   API_KEYS: z.preprocess(blank, z.string().optional()).transform(parseApiKeys),
   /** Requests per minute for each API client. */
