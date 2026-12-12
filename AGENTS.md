@@ -51,13 +51,13 @@ cd meet && npm run build:bot && npm run build:service   # bundles for the runner
 | --- | --- |
 | `src/index.ts` | Entry point: Discord client, HTTP server, signal handling, recovery on boot |
 | `src/config.ts` | Zod env schema (fails fast at boot) plus shared constants (24 kHz sample rate, 5-min segments) |
-| `src/recorder/` | Voice session lifecycle, per-speaker PCM track writer, 5-min FLAC segment uploader |
+| `src/recorder/` | Discord voice session lifecycle and its API start (session.ts), per-speaker PCM track writer, 5-min FLAC segment uploader |
 | `src/pipeline/` | Meeting processing: `plan.ts` (pure planning math), `assemble`, `transcribe`, `summarize`, `run` (orchestrator), `openrouter` (API client) |
 | `src/storage/` | `manifest.json` state model, the R2 client, and which stored files are artifacts (artifacts.ts) |
 | `src/storage/keys.ts` | R2 key builders, import-free so the Worker can bundle them |
 | `src/meet/` | Google Meet side of the bot: MeetSession (poll, webhook notices, manifest, activeMeets), recorder client, VAD, link parsing, shared protocol.ts |
 | `src/web/` | The Hono HTTP server (server.ts: security headers, `/healthz`, mounts `/api/v1`), client IP behind the proxy, rate limiter |
-| `src/api/` | HTTP API under /api/v1: API keys (clients.ts), routes, Standard Webhooks signatures, durable webhook outbox (outbox.ts, the only webhook I/O is webhook-send.ts), event and Recording view (events.ts), recording delete with its usage tombstone (delete.ts) |
+| `src/api/` | HTTP API under /api/v1: API keys (clients.ts), routes, Standard Webhooks signatures, durable webhook outbox (outbox.ts, the only webhook I/O is webhook-send.ts), event and Recording view for both platforms (events.ts), recording delete with its usage tombstone (delete.ts), per-recording options and the language list (options.ts), Idempotency-Key claims (idempotency.ts), owner list writes (owner-index.ts) |
 | `src/util/` | ffmpeg wrappers, concurrency limiter, logger, meeting ids (pin.ts), time formatting, wav |
 | `src/test/setup.ts` | Shared test setup: fake env, in-memory R2, scripted OpenRouter fetch, fake webhook sender (mockWebhooks, sentWebhooks), fake meet recorder |
 | `docs/api.md` | The API contract; keep it in step with src/api/ |
