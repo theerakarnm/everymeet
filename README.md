@@ -49,10 +49,10 @@ Start from `.env.example`; every value below is a placeholder.
 All surfaces:
 
 ```bash
-R2_ACCOUNT_ID=<account-id>
-R2_ACCESS_KEY_ID=<r2-access-key-id>
-R2_SECRET_ACCESS_KEY=<r2-secret-access-key>
-R2_BUCKET=meeting-recordings
+STORAGE_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
+STORAGE_BUCKET=meeting-recordings
+STORAGE_ACCESS_KEY_ID=<r2-access-key-id>
+STORAGE_SECRET_ACCESS_KEY=<r2-secret-access-key>
 OPENROUTER_API_KEY=<openrouter-key>
 PUBLIC_BASE_URL=https://meet.example.com
 SESSION_SECRET=<openssl rand -base64 48>
@@ -117,7 +117,7 @@ Builds before 2026-11-21 used `users.json` and `SEED_ADMIN_EMAIL`; set `ALLOWED_
 
 ### 2. Cloudflare R2
 1. Create a bucket (keep public access **off**).
-2. R2 → Manage API tokens → **Object Read & Write** for that bucket → fill `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_ACCOUNT_ID`.
+2. R2 → Manage API tokens → **Object Read & Write** for that bucket → fill `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`, and `STORAGE_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com`.
 3. Recommended: a lifecycle rule to delete `meetings/*/segments/` and `meetings/*/debug/` after 30 days (crash backups and Meet failure screenshots).
 
 ### 3. Deploy on the VPS

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { parseApiKeys } from "./api/clients.js";
 import { parseOrigins, webhookProtocolOk } from "./api/webhook-url.js";
 import { invalidAllowlistEntries, parseAllowlist } from "./util/email.js";
+import { logger } from "./util/log.js";
 
 const bool = z
   .string()
@@ -11,6 +12,9 @@ const bool = z
 /** Empty values in .env mean "not set". */
 const blank = (v: unknown) => (v === "" ? undefined : v);
 
+/** Only the literal "true" or "false"; anything else is a mistake worth refusing at boot. */
+const strictBool = z.preprocess(blank, z.enum(["true", "false"]).default("false")).transform((v) => v === "true");
+
 const schema = z.object({
   /** Discord /record. Off when unset; set both together. */
   DISCORD_TOKEN: z.preprocess(blank, z.string().min(1).optional()),
@@ -18,10 +22,14 @@ const schema = z.object({
   /** Optional: register commands to one guild instantly instead of globally. */
   DISCORD_GUILD_ID: z.string().optional(),
 
-  R2_ACCOUNT_ID: z.string().min(1),
-  R2_ACCESS_KEY_ID: z.string().min(1),
-  R2_SECRET_ACCESS_KEY: z.string().min(1),
-  R2_BUCKET: z.string().min(1),
+  /** Any S3-compatible API: R2 (https://<account>.r2.cloudflarestorage.com), AWS S3, MinIO. */
+  STORAGE_ENDPOINT: z.preprocess(blank, z.url()),
+  STORAGE_REGION: z.preprocess(blank, z.string().min(1).default("auto")),
+  STORAGE_BUCKET: z.preprocess(blank, z.string().min(1)),
+  STORAGE_ACCESS_KEY_ID: z.preprocess(blank, z.string().min(1)),
+  STORAGE_SECRET_ACCESS_KEY: z.preprocess(blank, z.string().min(1)),
+  /** MinIO on a plain host name needs path-style URLs (host/bucket/key). */
+  STORAGE_FORCE_PATH_STYLE: strictBool,
 
   OPENROUTER_API_KEY: z.string().min(1),
   TRANSCRIBE_MODEL_PRIMARY: z.string().default("microsoft/mai-transcribe-2"),
@@ -125,22 +133,54 @@ const schema = z.object({
   }
 });
 
-export type Config = z.infer<typeof schema>;
+export type Config = z.infer<typeof schema> & {
+  /** Deprecated settings still in use, named without their values; logged once at boot. */
+  readonly deprecationWarnings: readonly string[];
+};
+
+type StorageAlias = { readonly alias: string; readonly name: string; readonly toValue: (value: string) => string };
+
+/** The R2-only names of older builds, kept for one release so existing deploys still boot. */
+const r2Aliases: readonly StorageAlias[] = [
+  { alias: "R2_ACCOUNT_ID", name: "STORAGE_ENDPOINT", toValue: (account) => `https://${account}.r2.cloudflarestorage.com` },
+  { alias: "R2_ACCESS_KEY_ID", name: "STORAGE_ACCESS_KEY_ID", toValue: (v) => v },
+  { alias: "R2_SECRET_ACCESS_KEY", name: "STORAGE_SECRET_ACCESS_KEY", toValue: (v) => v },
+  { alias: "R2_BUCKET", name: "STORAGE_BUCKET", toValue: (v) => v },
+];
+
+/** Fills each unset STORAGE_* from its R2_* alias; an explicit STORAGE_* wins. */
+function withStorageAliases(env: NodeJS.ProcessEnv): { env: NodeJS.ProcessEnv; deprecationWarnings: string[] } {
+  const resolved = { ...env };
+  const deprecationWarnings: string[] = [];
+  for (const { alias, name, toValue } of r2Aliases) {
+    const value = env[alias];
+    if (!value) continue;
+    deprecationWarnings.push(`${alias} is deprecated: use ${name}`);
+    if (!env[name]) resolved[name] = toValue(value);
+  }
+  return { env: resolved, deprecationWarnings };
+}
 
 let cached: Config | undefined;
 
 /** Parses an environment; throws with every problem listed (never a secret value). */
 export function parseConfig(env: NodeJS.ProcessEnv): Config {
-  const parsed = schema.safeParse(env);
+  const { env: resolved, deprecationWarnings } = withStorageAliases(env);
+  const parsed = schema.safeParse(resolved);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `  ${i.path.join(".")}: ${i.message}`).join("\n");
     throw new Error(`Invalid environment configuration:\n${issues}`);
   }
-  return parsed.data;
+  return { ...parsed.data, deprecationWarnings };
 }
 
 export function config(): Config {
-  return (cached ??= parseConfig(process.env));
+  if (!cached) {
+    cached = parseConfig(process.env);
+    const log = logger("config");
+    for (const warning of cached.deprecationWarnings) log.warn(warning);
+  }
+  return cached;
 }
 
 /** The /meet page runs when Google Meet recording is configured and someone may sign in. */

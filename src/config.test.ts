@@ -1,10 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { apiEnabled, meetPageEnabled, parseConfig } from "./config.js";
+import { s3ClientSettings } from "./storage/r2.js";
 
-const base = {
-  R2_ACCOUNT_ID: "x", R2_ACCESS_KEY_ID: "x", R2_SECRET_ACCESS_KEY: "x", R2_BUCKET: "x",
+const mockStorage = {
+  STORAGE_ENDPOINT: "https://storage.example.com", STORAGE_BUCKET: "mock-bucket",
+  STORAGE_ACCESS_KEY_ID: "mock-access-key-id", STORAGE_SECRET_ACCESS_KEY: "mock-secret-access-key",
+};
+const baseWithoutStorage = {
   OPENROUTER_API_KEY: "x", PUBLIC_BASE_URL: "https://meet.example.com", SESSION_SECRET: "s".repeat(40),
+};
+const base = { ...mockStorage, ...baseWithoutStorage };
+const discord = { DISCORD_TOKEN: "x", DISCORD_CLIENT_ID: "x" };
+const mockR2Aliases = {
+  R2_ACCOUNT_ID: "mockaccount", R2_ACCESS_KEY_ID: "mock-r2-key-id", R2_SECRET_ACCESS_KEY: "mock-r2-secret", R2_BUCKET: "mock-r2-bucket",
 };
 const recorder = { MEET_RECORDER_URL: "https://meet-recorder.example.com", MEET_RECORDER_TOKEN: "m".repeat(40) };
 const KEY = "k".repeat(40);
@@ -41,4 +50,54 @@ test("bad API keys and webhook settings are refused, and the message never conta
   assert.match(typo, /Invalid environment configuration[\s\S]*WEBHOOK_URL/, "a listed problem, not a crash");
   assert.ok(!typo.includes("secret-token"), "the value is never echoed");
   assert.equal(errorOf({ ...withApi, WEBHOOK_URL: "http://localhost:9999/h", WEBHOOK_SECRET: SECRET }), "");
+});
+
+test("the old R2_* names still configure Cloudflare R2, with a deprecation warning for each", () => {
+  const c = parseConfig({ ...baseWithoutStorage, ...discord, ...mockR2Aliases });
+  assert.deepEqual(s3ClientSettings(c), {
+    region: "auto",
+    endpoint: "https://mockaccount.r2.cloudflarestorage.com",
+    forcePathStyle: false,
+    credentials: { accessKeyId: "mock-r2-key-id", secretAccessKey: "mock-r2-secret" },
+  });
+  assert.equal(c.STORAGE_BUCKET, "mock-r2-bucket");
+  assert.ok(c.deprecationWarnings.some((w) => w.includes("R2_ACCOUNT_ID") && w.includes("STORAGE_ENDPOINT")));
+  assert.ok(c.deprecationWarnings.every((w) => !w.includes("mock")), "warnings never carry a value");
+  assert.deepEqual(parseConfig({ ...base, ...discord }).deprecationWarnings, []);
+});
+
+test("an explicit STORAGE_* setting wins over its R2_* alias", () => {
+  const c = parseConfig({ ...base, ...discord, ...mockR2Aliases });
+  assert.equal(c.STORAGE_ENDPOINT, "https://storage.example.com");
+  assert.equal(c.STORAGE_BUCKET, "mock-bucket");
+  assert.equal(c.STORAGE_SECRET_ACCESS_KEY, "mock-secret-access-key");
+});
+
+test("AWS S3 uses its regional endpoint and virtual-hosted addressing", () => {
+  const c = parseConfig({
+    ...base, ...discord, STORAGE_ENDPOINT: "https://s3.us-east-1.amazonaws.com", STORAGE_REGION: "us-east-1",
+  });
+  assert.deepEqual(s3ClientSettings(c), {
+    region: "us-east-1",
+    endpoint: "https://s3.us-east-1.amazonaws.com",
+    forcePathStyle: false,
+    credentials: { accessKeyId: "mock-access-key-id", secretAccessKey: "mock-secret-access-key" },
+  });
+});
+
+test("MinIO on a plain http host gets path-style addressing only when asked with \"true\"", () => {
+  const minio = { ...base, ...discord, STORAGE_ENDPOINT: "http://minio:9000" };
+  const pathStyle = s3ClientSettings(parseConfig({ ...minio, STORAGE_FORCE_PATH_STYLE: "true" }));
+  assert.equal(pathStyle.endpoint, "http://minio:9000");
+  assert.equal(pathStyle.forcePathStyle, true);
+  assert.equal(s3ClientSettings(parseConfig({ ...minio, STORAGE_FORCE_PATH_STYLE: "false" })).forcePathStyle, false);
+  assert.match(errorOf({ ...minio, STORAGE_FORCE_PATH_STYLE: "yes" }), /STORAGE_FORCE_PATH_STYLE/);
+});
+
+test("a missing or wrong storage setting is named in the boot error", () => {
+  assert.match(errorOf({ ...base, ...discord, STORAGE_SECRET_ACCESS_KEY: "" }), /Invalid environment configuration[\s\S]*STORAGE_SECRET_ACCESS_KEY/);
+  assert.match(errorOf({ ...baseWithoutStorage, ...discord }), /STORAGE_ENDPOINT[\s\S]*STORAGE_BUCKET/);
+  const wrong = errorOf({ ...base, ...discord, STORAGE_ENDPOINT: "not a url/mock-typo" });
+  assert.match(wrong, /STORAGE_ENDPOINT/);
+  assert.ok(!wrong.includes("mock-typo"), "the value is never echoed");
 });
