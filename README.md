@@ -174,12 +174,12 @@ It does not use Discord at all.
 
 A program starts a recording with `POST /api/v1/recordings` (see [docs/api.md](docs/api.md)); there is no page or calendar trigger in the engine.
 Accounts, billing, and per-customer limits belong to the hosted service that uses the engine's API, not to the engine.
-The engine reports by signed webhooks (`recording.notice_failed`, `recording.ended`, `minutes.ready`, `recording.failed`, `recording.deleted`), and a caller without a webhook URL reads the state by polling.
+The engine reports by signed webhooks (`recording.notice_failed`, `recording.ended`, `minutes.ready`, `recording.failed`, `recording.deleted`); every start needs a webhook URL (`webhookUrl` or `WEBHOOK_URL`).
 At most `MAX_CONCURRENT_RECORDINGS` Meet recordings run at once (default 2) and only one per Meet call; a further start is refused with `409` or `503`.
 The recorder runs on Cloudflare Containers (`meet/`): a Worker, one Durable Object per recording, and a Playwright Chromium container (standard-2, about $0.08 per recording hour).
 It can also run on your own host instead (see Self-hosted Meet recorder below).
 The only recording notice is the Thai/English message the bot posts in the Meet chat.
-If it cannot post it, the engine sends `recording.notice_failed`, and the API caller must tell the participants; a caller without a webhook URL never gets that event, so give every recording a webhook URL when you rely on it.
+If it cannot post it, the engine sends `recording.notice_failed`, and the API caller must tell the participants; that is why a start without a webhook URL is refused.
 The audio is one mixed track, so the transcript has no speaker names and there are no per-speaker files.
 The bot waits up to 15 minutes to be let in and then up to 15 minutes for someone else to join.
 It ends when only the bot has been left for `EMPTY_CHANNEL_TIMEOUT_MIN` after someone else was there, when the bot is removed or the call ends, after `MEET_MAX_DURATION_MIN`, or when the API caller stops it.

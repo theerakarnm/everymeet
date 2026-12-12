@@ -115,23 +115,6 @@ test("if the notice could not be posted in the Meet chat, the API caller gets re
   assert.deepEqual(hooksFor(s.id).map((h) => h.type), ["recording.notice_failed"]);
 });
 
-test("if the notice failed and no webhook URL exists, the bot logs notice_failed_undeliverable and queues nothing", async () => {
-  const { webhookUrl: _unused, ...api } = API_WEBHOOK;
-  const errors = mock.method(console, "error", () => {});
-  try {
-    const s = await MeetSession.start({ ...MEET, title: "Weekly standup", trigger: "api" as const, api }, () => {});
-    remote(s.id).status = { state: "recording", captureStartedAt: NOW, consentPosted: false, segments: [] };
-    await advance(15_000);
-    await advance(15_000);
-    const lines = errors.mock.calls.map((c) => c.arguments.join(" ")).filter((l) => l.includes("notice_failed_undeliverable"));
-    assert.equal(lines.length, 1);
-    assert.ok(lines[0]!.includes(s.id));
-    assert.deepEqual(hooksFor(s.id), []);
-  } finally {
-    errors.mock.restore();
-  }
-});
-
 test("stop asks the recorder to leave and keeps its reason once the recorder reports the end", async () => {
   const h = harness();
   const s = await h.start();

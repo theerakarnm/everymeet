@@ -140,8 +140,9 @@ Starts a recording: the bot joins the Meet call and records it until it ends or 
 | `metadata` | no | Up to 20 string pairs, keys up to 40 and values up to 500 characters; returned unchanged in every Recording. Do not put personal data in it. |
 | `webhookUrl` | no | Where this recording's webhooks go. |
 
-Without `webhookUrl` the webhooks go to `WEBHOOK_URL`, if set.
-When neither is there the start still succeeds, no webhook is sent, and the caller polls `GET /recordings/{id}`; it then never learns of a failed Meet chat notice (see `recording.notice_failed`).
+Without `webhookUrl` the webhooks go to `WEBHOOK_URL`.
+When neither is there the start answers 400 `invalid_request`: a failed recording notice reaches the caller only by webhook (see `recording.notice_failed`), so every start needs one.
+Recordings started by an older build without a webhook URL keep running and can still be polled.
 A `webhookUrl` must be https (plain http only on `localhost`, `127.0.0.1`, or `[::1]`) and its origin must be the origin of `WEBHOOK_URL` or one listed in `WEBHOOK_ALLOWED_ORIGINS`.
 Unknown fields are refused with `invalid_request`.
 
@@ -310,7 +311,7 @@ This is the engine's offer of its source under section 13 of the AGPL; an operat
 
 ## Webhooks
 
-Recordings started over the API report what happened by webhook when a webhook URL resolved at the start.
+Recordings started over the API report what happened by webhook to the URL resolved at the start.
 
 | Type | When |
 | --- | --- |
@@ -395,7 +396,8 @@ These breaking changes came with the removal of the engine's web pages and email
   Webhooks are the only way the engine reports, and the calling program sends its own email.
 - The Recording no longer has `delivery` or `playbackUrl`.
 - `POST /recordings/{id}/pin` and the playback page are gone and answer 404.
-- The error codes `webhook_url_required` and `email_not_configured` are gone: a start without a webhook URL is allowed.
+- The error code `email_not_configured` is gone.
+- A start without a webhook URL (no `webhookUrl` and no `WEBHOOK_URL`) answers 400 `invalid_request`.
 - `GET /source` is new.
 
 ## Using the API from another program
