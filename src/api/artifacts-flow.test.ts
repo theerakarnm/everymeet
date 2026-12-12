@@ -137,11 +137,40 @@ test("artifacts are not ready before the minutes, then give the summaries, the t
       }],
     });
 
-    r2.delete(keys.transcriptJson(id));
-    assert.equal((await (await api(`/recordings/${id}/artifacts`)).json()).transcript, null, "a recording from before transcript.json");
     assert.equal((await api(`/recordings/${id}/artifacts`, { auth: OPS })).status, 404, "another client's recording");
     assert.equal((await api("/recordings/not-an-id/artifacts")).status, 404);
   } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a missing transcript.json gives transcript null quietly; a corrupt one gives null and a warning that names the recording but not the body", async () => {
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: NOW });
+  const warnings = mock.method(console, "warn", () => {});
+  try {
+    const id = await record("team-files");
+    const artifacts = async () => {
+      const res = await api(`/recordings/${id}/artifacts`);
+      assert.equal(res.status, 200);
+      return res.json();
+    };
+    r2.delete(keys.transcriptJson(id));
+    warnings.mock.resetCalls();
+    assert.equal((await artifacts()).transcript, null, "a recording from before transcript.json");
+    assert.equal(warnings.mock.callCount(), 0);
+
+    for (const corrupt of ['[{"start": 1, "text": "cut-off-line', JSON.stringify([{ start: 1, end: 2, text: { line: "wrong-shape" } }])]) {
+      r2.set(keys.transcriptJson(id), Buffer.from(corrupt));
+      const body = await artifacts();
+      assert.equal(body.transcript, null);
+      assert.equal(body.summaryShort, "**ภาพรวม:** ทดสอบ", "the rest still comes");
+    }
+    const logged = warnings.mock.calls.map((c) => c.arguments.join(" "));
+    assert.equal(logged.length, 2);
+    for (const line of logged) assert.ok(line.includes("WARN") && line.includes(id), line);
+    assert.ok(!logged.join("\n").includes("cut-off-line") && !logged.join("\n").includes("wrong-shape"), "no transcript body in the log");
+  } finally {
+    warnings.mock.restore();
     mock.timers.reset();
   }
 });
