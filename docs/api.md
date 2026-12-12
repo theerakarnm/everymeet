@@ -140,6 +140,7 @@ Starts a recording: the bot joins the Meet call and records it until it ends or 
 | `metadata` | no | Up to 20 string pairs, keys up to 40 and values up to 500 characters; returned unchanged in every Recording. Do not put personal data in it. |
 | `webhookUrl` | no | Where this recording's webhooks go. |
 | `language` | no | The language of the minutes and the transcription hint, as a BCP-47 tag; default `th`. One of `th`, `en`, `ja`, `ko`, `zh` (Simplified Chinese), `zh-Hant` (Traditional Chinese), `vi`, `id`, `ms`, `lo`, `km`, `my`, `hi`, `de`, `fr`, `es`, `pt`, `it`, `nl`, written exactly so. |
+| `summaryLevel` | no | `detailed` (default): the full summary has every section. `basic`: a shorter full summary with only the overview, the decisions, and the action items. The short summary and the full transcript are the same at both levels. |
 | `summaryInstructions` | no | Up to 2000 characters of wishes for the minutes, for example what to focus on. Control characters other than tab and line breaks are removed. They cannot change the engine's rules (use only what was said) or the output format. The engine never returns them in an answer or a webhook and never logs them. |
 | `maxDurationMin` | no | The recording ends after this many minutes: an integer from 1 to `MEET_MAX_DURATION_MIN` (default 240), which is also the default. |
 

@@ -241,7 +241,7 @@ test("the bot gives up only after the recorder's own deadline has passed, and re
 });
 
 test("a recording's own duration limit goes to the recorder, moves the give-up time, and names itself in the end reason", async () => {
-  const api = { ...API_WEBHOOK, options: { language: "th" as const, maxDurationMin: 30 } };
+  const api = { ...API_WEBHOOK, options: { language: "th" as const, summaryLevel: "detailed" as const, maxDurationMin: 30 } };
   const s = await MeetSession.start({ ...MEET, title: "Short", trigger: "api", api }, () => {});
   assert.equal(remote(s.id).job.maxDurationMs, 30 * MIN);
   worker.down = true;

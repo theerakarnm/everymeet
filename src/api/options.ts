@@ -30,6 +30,10 @@ export const LANGUAGE_NAMES: Record<Language, string> = {
   nl: "Dutch",
 };
 
+/** basic: a shorter full summary (overview, decisions, action items); detailed: every section. */
+export const SUMMARY_LEVELS = ["basic", "detailed"] as const;
+export type SummaryLevel = (typeof SUMMARY_LEVELS)[number];
+
 export const SUMMARY_INSTRUCTIONS_MAX = 2000;
 
 /** Control characters other than tab and line breaks. */
@@ -38,6 +42,7 @@ const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 /** The per-recording fields of a start request, checked where the request enters. */
 export const optionFields = {
   language: z.enum(LANGUAGE_TAGS).default("th"),
+  summaryLevel: z.enum(SUMMARY_LEVELS).default("detailed"),
   summaryInstructions: z
     .string()
     .transform((s) => s.replace(CONTROL, "").trim())
@@ -54,6 +59,7 @@ export const optionFields = {
 /** How one recording is made and summarized; stored with its API owner. */
 export interface RecordingOptions {
   language: Language;
+  summaryLevel: SummaryLevel;
   /** The caller's wishes for the minutes; never logged, never in an answer or a webhook. */
   summaryInstructions?: string;
   /** The hard limit of this recording: the request's, else MEET_MAX_DURATION_MIN at the start. */
@@ -62,4 +68,4 @@ export interface RecordingOptions {
 
 /** A recording's options; recordings of older builds have none and get today's defaults. */
 export const optionsOf = (api: { options?: RecordingOptions } | undefined): RecordingOptions =>
-  api?.options ?? { language: "th", maxDurationMin: config().MEET_MAX_DURATION_MIN };
+  api?.options ?? { language: "th", summaryLevel: "detailed", maxDurationMin: config().MEET_MAX_DURATION_MIN };

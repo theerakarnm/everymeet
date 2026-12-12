@@ -1,4 +1,4 @@
-import { LANGUAGE_NAMES, optionsOf, type RecordingOptions } from "../api/options.js";
+import { LANGUAGE_NAMES, optionsOf, type RecordingOptions, type SummaryLevel } from "../api/options.js";
 import type { Manifest } from "../storage/manifest.js";
 import { bangkokDateTime } from "../util/time.js";
 import { chat } from "./openrouter.js";
@@ -29,20 +29,15 @@ function meetingContext(m: Manifest): string {
 /** The prompts that write the minutes in one language. */
 interface Prompts {
   system: string;
-  full(m: Manifest, transcript: string): string;
+  full(m: Manifest, transcript: string, level: SummaryLevel): string;
   short(m: Manifest, full: string, limit: number): string;
   /** Both summaries of a recording in which nobody spoke. */
   noSpeech: { full: string; short: string };
 }
 
-const THAI: Prompts = {
-  system: SYSTEM,
-  full: (m, transcript) => `${meetingContext(m)}
-
-สรุปการประชุมฉบับเต็มในรูปแบบ Markdown ตามโครงนี้ (ข้ามหัวข้อที่ไม่มีข้อมูลได้ โดยเขียนว่า "ไม่มี"):
-
-# สรุปการประชุม
-## ภาพรวม
+/** The sections of the full summary for each level; basic keeps the overview, decisions and action items only. */
+const THAI_SECTIONS: Record<SummaryLevel, string> = {
+  detailed: `## ภาพรวม
 (2-4 ประโยค: ประชุมเรื่องอะไร ผลลัพธ์หลักคืออะไร)
 ## ประเด็นที่หารือ
 (แยกตามหัวข้อ แต่ละหัวข้อสรุปความเห็นของแต่ละฝ่าย)
@@ -51,7 +46,22 @@ const THAI: Prompts = {
 (รูปแบบ: - [ ] งาน - ผู้รับผิดชอบ: ชื่อ - กำหนดเสร็จ: วันที่หรือ "ไม่ระบุ")
 ## ประเด็นที่ยังค้าง / ต้องติดตาม
 ## ไทม์ไลน์
-(ช่วงสำคัญพร้อมเวลา [HH:MM:SS] จาก transcript)
+(ช่วงสำคัญพร้อมเวลา [HH:MM:SS] จาก transcript)`,
+  basic: `## ภาพรวม
+(2-4 ประโยค: ประชุมเรื่องอะไร ผลลัพธ์หลักคืออะไร)
+## สิ่งที่ตัดสินใจแล้ว
+## Action Items
+(รูปแบบ: - [ ] งาน - ผู้รับผิดชอบ: ชื่อ - กำหนดเสร็จ: วันที่หรือ "ไม่ระบุ")`,
+};
+
+const THAI: Prompts = {
+  system: SYSTEM,
+  full: (m, transcript, level) => `${meetingContext(m)}
+
+สรุปการประชุมฉบับเต็มในรูปแบบ Markdown ตามโครงนี้ (ข้ามหัวข้อที่ไม่มีข้อมูลได้ โดยเขียนว่า "ไม่มี"):
+
+# สรุปการประชุม
+${THAI_SECTIONS[level]}
 
 <transcript>
 ${transcript}
@@ -70,6 +80,27 @@ ${full}
 </full_summary>`,
   noSpeech: { full: "# สรุปการประชุม\n\nไม่พบเสียงพูดในการบันทึกนี้", short: "ไม่พบเสียงพูดในการบันทึกนี้" },
 };
+
+const ENGLISH_SECTIONS: Record<SummaryLevel, string> = {
+  detailed: `## Overview
+(2-4 sentences: what the meeting was about and its main result)
+## Discussion
+(by topic; for each topic, the views of each side)
+## Decisions
+## Action Items
+(format: - [ ] task - owner: name - due: date, or not specified)
+## Open issues / follow-up
+## Timeline
+(the key moments with their time [HH:MM:SS] from the transcript)`,
+  basic: `## Overview
+(2-4 sentences: what the meeting was about and its main result)
+## Decisions
+## Action Items
+(format: - [ ] task - owner: name - due: date, or not specified)`,
+};
+
+/** Most output tokens of a full summary: a basic one is short by design. */
+const FULL_MAX_TOKENS: Record<SummaryLevel, number> = { detailed: 16_000, basic: 4_000 };
 
 function englishContext(m: Manifest): string {
   if (m.meet) {
@@ -90,21 +121,12 @@ Rules:
 - The transcript comes from automatic speech recognition and can contain wrong words; interpret them carefully from the context.
 - Name the speakers as they appear in the transcript when you say who said something or who is responsible for it.
 - Do not use tables; use headings and bullets instead.`,
-    full: (m, transcript) => `${englishContext(m)}
+    full: (m, transcript, level) => `${englishContext(m)}
 
 Write the full minutes in Markdown with this outline, with every heading written in ${language} (for a section without information, write in ${language} that there is none):
 
 # Meeting minutes
-## Overview
-(2-4 sentences: what the meeting was about and its main result)
-## Discussion
-(by topic; for each topic, the views of each side)
-## Decisions
-## Action Items
-(format: - [ ] task - owner: name - due: date, or not specified)
-## Open issues / follow-up
-## Timeline
-(the key moments with their time [HH:MM:SS] from the transcript)
+${ENGLISH_SECTIONS[level]}
 
 <transcript>
 ${transcript}
@@ -153,9 +175,9 @@ export async function fullSummary(m: Manifest, transcript: string, meter: UsageM
   return chat(
     [
       { role: "system", content: systemPrompt(p, o) },
-      { role: "user", content: p.full(m, transcript) },
+      { role: "user", content: p.full(m, transcript, o.summaryLevel) },
     ],
-    16_000,
+    FULL_MAX_TOKENS[o.summaryLevel],
     meter,
   );
 }
