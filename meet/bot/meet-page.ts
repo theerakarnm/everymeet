@@ -1,11 +1,8 @@
 import { chromium, type Browser, type Page } from "playwright";
 import { humanClick, moveTo, pressKey, sleep, typeText, wander } from "./human.js";
+import type { ConsentNotice } from "./consent.js";
 import type { CallObservation } from "./rules.js";
 
-/** Posted in the Meet chat right after the bot is let in (consent / PDPA). */
-export const CONSENT_MESSAGE =
-  "🔴 บอทนี้กำลังบันทึกเสียงการประชุมเพื่อจัดทำบันทึกการประชุม (This call is being recorded to write meeting minutes.)";
-const CONSENT_PROBE = "This call is being recorded";
 
 // Meet's en-US UI texts, adapted from Vexa (Apache-2.0):
 // core/meetings/modules/join/src/googlemeet/selectors.ts and admission.ts.
@@ -126,8 +123,8 @@ export class MeetPage {
     return { inCall: await this.stillInCall(), participants: await this.peopleCount() };
   }
 
-  /** Opens the chat, posts `text`, and closes the chat again. True when the message shows in the chat. */
-  async postChat(text: string): Promise<boolean> {
+  /** Opens the chat, posts the notice, and closes the chat again. True when its probe shows in the chat. */
+  async postChat({ text, probe }: ConsentNotice): Promise<boolean> {
     try {
       await this.wakeToolbar();
       const open = this.page.getByRole("button", { name: /chat with everyone/i }).first();
@@ -138,7 +135,7 @@ export class MeetPage {
       await this.page.keyboard.insertText(text);
       await pressKey("Return");
       await sleep(1_500);
-      const posted = (await this.page.getByText(CONSENT_PROBE).count()) > 0;
+      const posted = (await this.page.getByText(probe).count()) > 0;
       await humanClick(this.page, open); // close the panel so the tiles stay countable
       return posted;
     } catch {
