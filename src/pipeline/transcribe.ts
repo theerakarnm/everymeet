@@ -1,4 +1,5 @@
 import { closeSync, openSync, readSync } from "node:fs";
+import { z } from "zod";
 import { BYTES_PER_SAMPLE, SAMPLE_RATE, config } from "../config.js";
 import type { Manifest } from "../storage/manifest.js";
 import { pcmToWav } from "../util/wav.js";
@@ -80,13 +81,14 @@ export function speakerName(m: Manifest, userId: string): string {
 }
 
 /** One transcript line for programs (transcript.json); times in seconds from the start of capture. */
-export interface TranscriptEntry {
-  start: number;
-  end: number;
+export const transcriptEntrySchema = z.object({
+  start: z.number(),
+  end: z.number(),
   /** Absent for Google Meet: its one mixed track cannot tell speakers apart. */
-  speaker?: string;
-  text: string;
-}
+  speaker: z.string().optional(),
+  text: z.string(),
+});
+export type TranscriptEntry = z.infer<typeof transcriptEntrySchema>;
 
 export function transcriptEntries(m: Manifest, lines: readonly Line[]): TranscriptEntry[] {
   const seconds = (samples: number) => Number((samples / SAMPLE_RATE).toFixed(3));

@@ -5,6 +5,7 @@ import { z } from "zod";
 import { config } from "../config.js";
 import { parseMeetUrl } from "../meet/meet-url.js";
 import { activeMeets, LONGEST_MEET_MS, MAX_MEET_RECORDINGS, MeetRefused, StorageUnavailable, type MeetSession, type StartMeet } from "../meet/session.js";
+import { transcriptEntrySchema, type TranscriptEntry } from "../pipeline/transcribe.js";
 import { listPrefix } from "../pipeline/usage.js";
 import { artifactsOf } from "../storage/artifacts.js";
 import { keys } from "../storage/keys.js";
@@ -115,6 +116,14 @@ function readTombstone(key: string, body: string): UsageTombstone[] {
   if ("data" in parsed) return [parsed.data];
   log.error(`usage tombstone ${key} skipped: ${parsed.problem}`);
   return [];
+}
+
+/** A corrupt transcript.json must not hide the summaries and audio, so it answers null. */
+function readTranscript(id: string, body: string): TranscriptEntry[] | null {
+  const parsed = parseStored(z.array(transcriptEntrySchema), body);
+  if ("data" in parsed) return parsed.data;
+  log.warn(`transcript.json of ${id} is unreadable, answering transcript null: ${parsed.problem}`);
+  return null;
 }
 
 /** A stored JSON body checked against `schema`; the problem names failing paths only, because a body or a JSON.parse message can hold stored data. */
@@ -246,7 +255,7 @@ export function apiRoutes(deps: { startMeet: StartMeet }): Hono<ApiEnv> {
       summaryFull: summaryFull ?? null,
       summaryShort: summaryShort ?? null,
       // Recordings processed before transcript.json existed have only the text transcript.
-      transcript: transcript === undefined ? null : JSON.parse(transcript),
+      transcript: transcript === undefined ? null : readTranscript(id, transcript),
       audio: await Promise.all(audio.map(async (a) => ({ ...a, url: await presign(keys.meetingPrefix(id) + a.name, a.name, ttl), expiresAt }))),
     });
   });
