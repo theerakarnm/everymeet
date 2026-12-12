@@ -61,7 +61,9 @@ const schema = z.object({
     .optional()
     .transform((v) => v !== "false"),
 
-  /** Origin of the meet-recorder Worker (meet/). Google Meet recording is off when unset. */
+  /** Which recorder runs the Meet containers: the Worker in meet/ on Cloudflare, or the docker recorder (compose profile "meet"). */
+  RECORDER_BACKEND: z.preprocess(blank, z.enum(["cloudflare", "docker"]).default("cloudflare")),
+  /** Origin of the Meet recorder; RECORDER_BACKEND=docker defaults it. Google Meet recording is off when unset. */
   MEET_RECORDER_URL: z.preprocess(blank, z.url().optional()),
   /** Same value as the Worker secret RECORDER_TOKEN. */
   MEET_RECORDER_TOKEN: z.preprocess(blank, z.string().min(32).optional()),
@@ -122,6 +124,13 @@ const r2Aliases: readonly StorageAlias[] = [
   { alias: "R2_BUCKET", name: "STORAGE_BUCKET", toValue: (v) => v },
 ];
 
+/** The docker recorder's API listener under its compose service name (docker-compose.yml, profile "meet"). */
+export const DOCKER_RECORDER_URL = "http://meet-recorder:8788";
+
+/** RECORDER_BACKEND=docker means the recorder of the same compose project unless MEET_RECORDER_URL names another. */
+const withRecorderDefault = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
+  env.RECORDER_BACKEND === "docker" && !env.MEET_RECORDER_URL ? { ...env, MEET_RECORDER_URL: DOCKER_RECORDER_URL } : env;
+
 /** Fills each unset STORAGE_* from its R2_* alias; an explicit STORAGE_* wins. */
 function withStorageAliases(env: NodeJS.ProcessEnv): { env: NodeJS.ProcessEnv; deprecationWarnings: string[] } {
   const resolved = { ...env };
@@ -155,7 +164,7 @@ let cached: Config | undefined;
 /** Parses an environment; throws with every problem listed (never a secret value). */
 export function parseConfig(env: NodeJS.ProcessEnv): Config {
   const { env: resolved, deprecationWarnings } = withStorageAliases(env);
-  const parsed = schema.safeParse(resolved);
+  const parsed = schema.safeParse(withRecorderDefault(resolved));
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `  ${i.path.join(".")}: ${i.message}`).join("\n");
     throw new Error(`Invalid environment configuration:\n${issues}`);
