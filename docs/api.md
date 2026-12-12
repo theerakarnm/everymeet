@@ -351,6 +351,7 @@ Response `200`:
 
 Answers `200` without an API key: `{ "license": "AGPL-3.0-only", "sourceCodeUrl": "<SOURCE_CODE_URL>" }`.
 This is the engine's offer of its source under section 13 of the AGPL; an operator who changes the code points `SOURCE_CODE_URL` at that changed source.
+People in a recorded Discord voice channel get the same link in the bot's recording notice; a Discord engine always serves this route, because Discord recordings need `API_KEYS`.
 
 ## Webhooks
 

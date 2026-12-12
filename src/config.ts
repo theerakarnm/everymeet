@@ -37,7 +37,7 @@ const schema = z.object({
   SUMMARY_MODEL_FALLBACK: z.string().default("openai/gpt-6.1-sol-pro"),
   TRANSCRIBE_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(4),
 
-  /** Where users of this engine's API get its source (AGPL section 13), served by GET /api/v1/source; point it at your own source if you change the code. */
+  /** Where users get this engine's source (AGPL section 13): GET /api/v1/source and the Discord recording notice; point it at your own source if you change the code. */
   SOURCE_CODE_URL: z.preprocess(blank, z.url().default("https://github.com/theerakarnm/everymeet")),
   WEB_PORT: z.coerce.number().int().default(8787),
   /** Set true when running behind Nginx so the client IP is read from X-Forwarded-For. */

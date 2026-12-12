@@ -48,7 +48,7 @@ services:
 
 networks:
   default: {}
-  # Runners reach the internet and the recorder's callback port, never the engine.
+  # Runners reach the internet and the recorder (its API port refuses calls without MEET_RECORDER_TOKEN), never the engine.
   meet-runners:
     name: meet-runners
 
