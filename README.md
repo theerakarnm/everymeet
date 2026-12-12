@@ -31,7 +31,8 @@ The bucket stays private.
 ## Self-hosting
 
 Anyone can run the engine on their own server.
-It is one Node process (Docker image) plus an R2 bucket, and for Google Meet also the recorder in `meet/` on Cloudflare.
+It is one Node process (Docker image) plus an R2 bucket.
+For Google Meet it also needs a recorder: the one in `meet/` on Cloudflare, or the self-hosted recorder that runs next to the engine on any host with Docker or Podman.
 Turn on only the surfaces you need.
 
 ### What each surface needs
@@ -40,7 +41,7 @@ Turn on only the surfaces you need.
 |---|---|
 | Every surface | An R2 bucket and an OpenRouter key |
 | Discord bot (`/record`) | A Discord application |
-| Google Meet over the HTTP API | The `meet/` recorder on Cloudflare Containers and `API_KEYS`; for webhooks `WEBHOOK_SECRET` and `WEBHOOK_URL` (or a `webhookUrl` per start) |
+| Google Meet over the HTTP API | A recorder (the `meet/` Worker on Cloudflare Containers, or the self-hosted recorder of the compose profile `meet`) and `API_KEYS`; for webhooks `WEBHOOK_SECRET` and `WEBHOOK_URL` (or a `webhookUrl` per start) |
 
 Discord is optional: a Meet-only engine leaves `DISCORD_TOKEN` and `DISCORD_CLIENT_ID` empty.
 
@@ -64,7 +65,7 @@ DISCORD_TOKEN=<bot-token>
 DISCORD_CLIENT_ID=<application-id>
 ```
 
-Google Meet over the HTTP API:
+Google Meet over the HTTP API (with the self-hosted recorder, set `RECORDER_BACKEND=docker` instead of `MEET_RECORDER_URL`):
 
 ```bash
 MEET_RECORDER_URL=https://everymeet-meet-recorder.<subdomain>.workers.dev
@@ -82,6 +83,7 @@ The engine checks these rules at boot and names every missing setting.
 At most `MAX_CONCURRENT_RECORDINGS` Google Meet recordings run at once (default 2), so the recorder bill has a fixed ceiling.
 Keep it equal to `max_instances` in `meet/wrangler.jsonc`, the recorder's own cap.
 A Meet recording costs about $0.08 per recording hour for the container (standard-2), plus transcription and summary on OpenRouter for every recording, Discord included.
+The self-hosted recorder has no container bill; each recording runs Chromium in a container of up to 4 GB of memory on your host.
 R2 holds about 29 MB of mixed audio per meeting hour, plus the per-speaker tracks and the 5-minute segments.
 
 ### Consent and PDPA
@@ -175,6 +177,7 @@ Accounts, billing, and per-customer limits belong to the hosted service that use
 The engine reports by signed webhooks (`recording.notice_failed`, `recording.ended`, `minutes.ready`, `recording.failed`, `recording.deleted`), and a caller without a webhook URL reads the state by polling.
 At most `MAX_CONCURRENT_RECORDINGS` Meet recordings run at once (default 2) and only one per Meet call; a further start is refused with `409` or `503`.
 The recorder runs on Cloudflare Containers (`meet/`): a Worker, one Durable Object per recording, and a Playwright Chromium container (standard-2, about $0.08 per recording hour).
+It can also run on your own host instead (see Self-hosted Meet recorder below).
 The only recording notice is the Thai/English message the bot posts in the Meet chat.
 If it cannot post it, the engine sends `recording.notice_failed`, and the API caller must tell the participants; a caller without a webhook URL never gets that event, so give every recording a webhook URL when you rely on it.
 The audio is one mixed track, so the transcript has no speaker names and there are no per-speaker files.
@@ -224,6 +227,46 @@ A new deploy needs about a minute before containers start ("no container instanc
   No restart is needed, because the file is read on every start.
 - `failure.png` can show participants' names, faces, and chat.
   The R2 lifecycle rule should delete `meetings/*/debug/` together with `meetings/*/segments/` (about 30 days, PDPA).
+
+### Self-hosted Meet recorder (Docker or Podman)
+
+The self-hosted recorder replaces the Cloudflare Worker on any host with Docker or Podman.
+It speaks the same recorder HTTP API, so only the engine's `.env` changes.
+It is the `meet-recorder` service of the compose profile `meet` (`meet/docker/`): it keeps one state file per recording in a volume and starts one runner container of the image in `meet/Dockerfile` per recording.
+Runners upload their 5-minute segments to your bucket through the service, with the same `STORAGE_*` settings as the engine.
+
+1. Build the bundles: `cd meet && npm ci && npm run build:bot && npm run build:service`.
+2. In `.env` set `RECORDER_BACKEND=docker` and leave `MEET_RECORDER_URL` empty; the engine then uses `http://meet-recorder:8788`.
+   Set `MEET_RECORDER_TOKEN`, `API_KEYS`, and the other Google Meet settings as above.
+   The recorder reads the same `.env`: `MEET_RECORDER_TOKEN`, `STORAGE_*`, and `MAX_CONCURRENT_RECORDINGS`.
+3. Run `docker compose --profile meet build`; it builds the service and the runner image `everymeet-meet-runner:local`.
+4. Run `docker compose --profile meet up -d`.
+
+The service caps its own recordings at `MAX_CONCURRENT_RECORDINGS` and answers `429` over it; the engine has the same cap.
+Keep both equal, which one shared `.env` does.
+No port is published to the host.
+On SELinux hosts (Fedora, RHEL, Podman machines) the compose file turns off SELinux labels for the service, because SELinux otherwise refuses it the socket.
+The engine reaches the service on the compose network, and the runners reach only its callback port on their own network `meet-runners`, which the engine is not on.
+Each runner proves itself with its own random token; the service stores only the token's hash, so callbacks still work after a restart.
+The bot account session goes to a runner only over that callback, once, and is never stored, logged, or put in container settings.
+Runners get no privileges, no host paths, no capabilities, a 4 GB memory cap, a process cap, and a 512 MB `/dev/shm`.
+
+The service mounts the Docker socket, and access to that socket is root on the host.
+Anyone who takes over the service can take over the host.
+Two safer options:
+
+- A socket proxy that allows only the `/containers` endpoints and serves them on a unix socket; point `DOCKER_SOCKET` at it.
+- Rootless Podman: enable the user's `podman.socket` and mount `$XDG_RUNTIME_DIR/podman/podman.sock` instead of `/var/run/docker.sock`, so the runners run without root on the host.
+
+Sign in the bot Google account on the same host through noVNC.
+`npm run meet:login` in `meet/` uses podman; with Docker run `docker run --rm -it -p 127.0.0.1:6080:6080 -v "$PWD/auth:/out" everymeet-meet-runner:local login` in `meet/`.
+On a remote host, open an SSH tunnel first (`ssh -L 6080:127.0.0.1:6080 <host>`), then open `http://localhost:6080/vnc.html` on your computer.
+Copy `meet/auth/meet-auth.json` to `./secrets/` as in step 5 of Setup.
+
+Operating it:
+
+- `docker compose logs meet-recorder` shows one JSON line per recorder event.
+- After a restart of the service, recordings whose runner still runs go on; a recording whose runner had not fetched its job yet fails, because the job lived only in memory.
 
 ## HTTP API
 
