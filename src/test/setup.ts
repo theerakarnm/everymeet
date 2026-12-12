@@ -74,7 +74,7 @@ export function mockR2(opts: { failPuts?: (key: string) => boolean; failLists?: 
         if (!body) throw new Error(`NoSuchKey ${key}`);
         writeFileSync(path, body);
       },
-      presign: async (key: string) => `https://r2.example.com/${key}?X-Amz-Signature=test`,
+      presign: async (key: string, _name?: string, seconds = 600) => `https://r2.example.com/${key}?X-Amz-Expires=${seconds}&X-Amz-Signature=test`,
       listKeys: async (prefix: string, limit: number, cursor?: string) => {
         const page = listPage(prefix, limit, cursor);
         return { keys: page.objects.map((o) => o.key), cursor: page.cursor };

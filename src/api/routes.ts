@@ -4,10 +4,12 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";
 import { config } from "../config.js";
 import { parseMeetUrl } from "../meet/meet-url.js";
+import { listPrefix } from "../pipeline/usage.js";
 import { activeMeets, LONGEST_MEET_MS, MAX_MEET_RECORDINGS, MeetRefused, StorageUnavailable, type MeetSession, type StartMeet } from "../meet/session.js";
 import { keys } from "../storage/keys.js";
 import { loadLocal, loadRemote, saveLocal, saveRemote, type MeetManifest } from "../storage/manifest.js";
-import { getText, listKeys } from "../storage/r2.js";
+import { artifactsOf } from "../storage/artifacts.js";
+import { getText, listKeys, listObjects, presign } from "../storage/r2.js";
 import { pLimit } from "../util/limit.js";
 import { logger } from "../util/log.js";
 import { generatePin, hashPin, SESSION_ID_RE } from "../util/pin.js";
@@ -167,6 +169,31 @@ export function apiRoutes(deps: { startMeet: StartMeet }): Hono<ApiEnv> {
     if (!r) return fail(c, 404, "not_found", "No such recording for this API key.");
     const summary = r.m.status === "done" ? await getText(keys.summaryShort(r.m.id)) : undefined;
     return c.json(recordingView(r.m, r.live, summary));
+  });
+
+  /** The finished files: summaries and transcript inline, audio as short-lived links that are never logged. */
+  app.get("/recordings/:id/artifacts", async (c) => {
+    const r = await findRecording(c.get("client"), c.req.param("id"));
+    if (!r) return fail(c, 404, "not_found", "No such recording for this API key.");
+    if (r.m.status !== "done") return fail(c, 409, "not_ready", "The minutes are not ready yet; wait for minutes.ready.");
+    const id = r.m.id;
+    const [summaryFull, summaryShort, transcript, stored] = await Promise.all([
+      getText(keys.summaryFull(id)),
+      getText(keys.summaryShort(id)),
+      getText(keys.transcriptJson(id)),
+      listPrefix(listObjects, keys.meetingPrefix(id)),
+    ]);
+    const ttl = config().ARTIFACT_URL_TTL_SEC;
+    const expiresAt = new Date(Date.now() + ttl * 1000).toISOString();
+    const audio = artifactsOf(keys.meetingPrefix(id), stored).filter((a) => a.contentType.startsWith("audio/"));
+    return c.json({
+      id,
+      summaryFull: summaryFull ?? null,
+      summaryShort: summaryShort ?? null,
+      // Recordings processed before transcript.json existed have only the text transcript.
+      transcript: transcript === undefined ? null : JSON.parse(transcript),
+      audio: await Promise.all(audio.map(async (a) => ({ ...a, url: await presign(keys.meetingPrefix(id) + a.name, a.name, ttl), expiresAt }))),
+    });
   });
 
   app.post("/recordings/:id/stop", async (c) => {

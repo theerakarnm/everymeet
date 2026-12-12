@@ -90,6 +90,8 @@ const schema = z.object({
   API_KEYS: z.preprocess(blank, z.string().optional()).transform(parseApiKeys),
   /** Requests per minute for each API client. */
   API_RATE_LIMIT_PER_MIN: z.coerce.number().int().min(1).default(120),
+  /** Seconds the audio links of GET /recordings/{id}/artifacts work; 604800 (7 days) is the most S3 signatures allow. */
+  ARTIFACT_URL_TTL_SEC: z.preprocess(blank, z.coerce.number().int().min(60).max(604_800).default(900)),
   /** Standard Webhooks signing secret: "whsec_" and base64 (echo "whsec_$(openssl rand -base64 32)"). A secret: never log it. */
   WEBHOOK_SECRET: z.preprocess(blank, z.string().regex(/^whsec_[A-Za-z0-9+/]{32,}={0,2}$/).optional()),
   /** Where webhooks of API recordings go unless a start request names another allowed URL. */
