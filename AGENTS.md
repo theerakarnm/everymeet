@@ -97,7 +97,7 @@ cd meet && npm run meet:login   # one-time bot Google account sign-in (podman)
 - Recommend an R2 lifecycle rule deleting `meetings/*/segments/` and `meetings/*/debug/` after ~30 days; segments are only crash backups, and Meet failure screenshots in `debug/` can show people.
 - The bot-account session file (`MEET_AUTH_STATE_FILE`) is a full Google login credential: never commit it, never log it, never write it to R2, Durable Object storage, or the manifest.
 - A Google Meet recording needs only the notice in the Meet chat (Thai/English), not a Discord announcement; if the notice fails, the `recording.notice_failed` webhook is the only fallback and the API caller must tell the participants. Keep both.
-- Keep `MAX_MEET_RECORDINGS` (2) and the one-per-Meet-code rule.
+- Keep the `MAX_CONCURRENT_RECORDINGS` cap (default 2) and the one-per-Meet-code rule.
 - Every real address lives only in `.env`; the repo is public, so code, tests, and docs use placeholders.
 - API keys (`API_KEYS`) and `WEBHOOK_SECRET` are secrets: never log them; API keys are compared in constant time and a client sees only its own recordings.
 - Webhooks never carry the transcript, the full summary, audio links, or what older manifests hold (PIN hash, addresses).
@@ -123,7 +123,7 @@ cd meet && npm run meet:login   # one-time bot Google account sign-in (podman)
 - `src/meet/protocol.ts` and `src/storage/keys.ts` are bundled into the Worker and the container: keep them free of imports.
 - A stop over the API returns at once, but the minutes arrive only after the recorder reports the end (up to about a minute later).
 - Discord: one recording per server at a time; do not remove that invariant without redesigning storage keys.
-- Google Meet: one recording per Meet code, at most 2 Meet recordings in total (`MAX_MEET_RECORDINGS`, the Worker's `max_instances`); a start right after a recording ended can still fail for up to 30 s while the old container shuts down.
+- Google Meet: one recording per Meet code, at most `MAX_CONCURRENT_RECORDINGS` Meet recordings in total (default 2; keep it equal to the Worker's `max_instances`); a start right after a recording ended can still fail for up to 30 s while the old container shuts down.
 - A recording covers whatever happens in its Meet room until it ends.
 
 ## Commits and pull requests

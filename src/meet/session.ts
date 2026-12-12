@@ -31,10 +31,7 @@ export type StartMeet = (meet: MeetStart) => Promise<MeetSession>;
 /** What a new recording starts with: every start now comes from an API client. */
 export type MeetStart = MeetInfo & { api: ApiOwner };
 
-/** The meet-recorder Worker runs at most this many containers (max_instances in meet/wrangler.jsonc). */
-export const MAX_MEET_RECORDINGS = 2;
-
-/** Google Meet recordings in progress, by Meet code: one per call, at most MAX_MEET_RECORDINGS at once. */
+/** Google Meet recordings in progress, by Meet code: one per call, at most MAX_CONCURRENT_RECORDINGS at once. */
 export const activeMeets = new Map<string, MeetSession>();
 
 /** Meet codes whose start is still writing its owner list entry; a second start for the code is refused as busy. */
@@ -43,9 +40,9 @@ const starting = new Set<string>();
 /** Why a start was refused before anything reached the recorder. */
 export type RefusalReason = "already_recording" | "busy";
 
-const REFUSALS: Record<RefusalReason, string> = {
-  already_recording: "this Google Meet call is already being recorded",
-  busy: `at most ${MAX_MEET_RECORDINGS} Google Meet recordings run at once`,
+const REFUSALS: Record<RefusalReason, () => string> = {
+  already_recording: () => "this Google Meet call is already being recorded",
+  busy: () => `at most ${config().MAX_CONCURRENT_RECORDINGS} Google Meet recordings run at once`,
 };
 
 /** The owner index of an API recording could not be written; nothing was sent to the recorder. */
@@ -58,7 +55,7 @@ const OWNER_INDEX_BACKOFF_MS = [250, 1_000];
 /** A start that the limits refuse; nothing was sent to the recorder. */
 export class MeetRefused extends Error {
   constructor(readonly reason: RefusalReason) {
-    super(REFUSALS[reason]);
+    super(REFUSALS[reason]());
   }
 }
 
@@ -320,7 +317,7 @@ function describeMeetEnd(reason: EndReason | undefined): string {
 /** Throws MeetRefused when `code` is being recorded or every recorder slot is taken; starts still writing their owner list entry hold no slot. */
 function checkLimits(code: string): void {
   if (activeMeets.has(code)) throw new MeetRefused("already_recording");
-  if (activeMeets.size >= MAX_MEET_RECORDINGS) throw new MeetRefused("busy");
+  if (activeMeets.size >= config().MAX_CONCURRENT_RECORDINGS) throw new MeetRefused("busy");
 }
 
 /** Retried with a short backoff because a start that cannot be listed is refused; returns the key written. */
