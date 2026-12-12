@@ -14,7 +14,7 @@ import { MEET_PARTICIPANT_ID, type RecordingState, type RecordingStatus } from "
 import { recorder } from "./recorder-client.js";
 
 const log = logger("meet");
-/** As often as the container reports (meet/bot/runner.ts), so the web page shows a state at most about 10 s old. */
+/** As often as the container reports (meet/bot/runner.ts), so the API shows a state at most about 10 s old. */
 const TICK_MS = 5_000;
 /**
  * While the recorder is unreachable the bot keeps polling; it gives up only this long after the recorder's
@@ -27,7 +27,7 @@ export const MEET_SPEAKER_NAME = "เสียงรวมจาก Google Meet"
 
 type OnFinished = (manifest: MeetManifest) => void;
 
-/** How the web page and the calendar poller start a recording (src/index.ts binds the processing callback). */
+/** How the API starts a recording (src/index.ts binds the processing callback). */
 export type StartMeet = (meet: MeetInfo) => Promise<MeetSession>;
 
 /** The meet-recorder Worker runs at most this many containers (max_instances in meet/wrangler.jsonc). */
@@ -71,7 +71,7 @@ export class MeetSession {
   private readonly giveUpAt: number;
   private stopReason?: string;
   private finishing?: Promise<void>;
-  /** What the recorder reported last; the web page shows it. */
+  /** What the recorder reported last; the API shows it. */
   state: RecordingState = "starting";
 
   private constructor(
@@ -252,7 +252,7 @@ export class MeetSession {
       m.endedAt = Date.now();
       m.error = `nothing was recorded (${end ? `${end.reason}${end.detail ? `: ${end.detail}` : ""}` : "the recorder lost this recording"})`;
       await this.save();
-      await this.email(notRecordedMail({ title: m.meet.title, code: this.code, end, api: !!m.meet.api }));
+      await this.email(notRecordedMail({ title: m.meet.title, code: this.code, end }));
       emitWebhook(m, { type: "recording.failed" });
       log.warn(`Google Meet recording ${m.id} ended without audio: ${m.error}`);
       return;

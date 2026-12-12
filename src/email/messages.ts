@@ -1,6 +1,5 @@
-import { config, MEET_ADMIT_TIMEOUT_MS, meetPageEnabled } from "../config.js";
+import { config, MEET_ADMIT_TIMEOUT_MS } from "../config.js";
 import type { EndReason, RecordingEnd } from "../meet/protocol.js";
-import type { RefusalReason } from "../meet/session.js";
 import { bangkokDateTime, durationTh } from "../util/time.js";
 
 /** One email's content; the caller adds the recipient. */
@@ -10,23 +9,14 @@ export interface Mail {
   html: string;
 }
 
-type Part = string | { url: string; label: string };
-
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
-const base = () => config().PUBLIC_BASE_URL.replace(/\/$/, "");
 
-/** Plain text and a simple HTML version of the same paragraphs; links become a button in HTML. */
-function mail(subject: string, parts: Part[]): Mail {
-  const text = parts.map((p) => (typeof p === "string" ? p : `${p.label}: ${p.url}`)).join("\n\n");
-  const body = parts
-    .map((p) =>
-      typeof p === "string"
-        ? // The summary model writes **bold**; keep it bold in HTML.
-          `<p style="margin:0 0 16px;white-space:pre-wrap">${esc(p).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")}</p>`
-        : `<p style="margin:0 0 16px"><a href="${esc(p.url)}" style="display:inline-block;padding:12px 20px;border-radius:10px;background:#4b54d8;color:#ffffff;text-decoration:none;font-weight:600">${esc(p.label)}</a></p>`,
-    )
-    .join("");
+/** Plain text and a simple HTML version of the same paragraphs. */
+function mail(subject: string, parts: string[]): Mail {
+  const text = parts.join("\n\n");
+  // The summary model writes **bold**; keep it bold in HTML.
+  const body = parts.map((p) => `<p style="margin:0 0 16px;white-space:pre-wrap">${esc(p).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")}</p>`).join("");
   const html =
     `<!doctype html><html lang="th"><head><meta charset="utf-8"></head>` +
     `<body style="margin:0;padding:24px;background:#f6f5f2;color:#1c1b19;font-family:'IBM Plex Sans Thai','Noto Sans Thai',system-ui,sans-serif;line-height:1.55">` +
@@ -60,14 +50,6 @@ export function describeMeetEnd(reason: EndReason | undefined): string {
   }
 }
 
-export function loginMail(link: string): Mail {
-  return mail("ลิงก์เข้าสู่ระบบบันทึก Google Meet", [
-    "กดปุ่มด้านล่างเพื่อเข้าสู่ระบบหน้าบันทึก Google Meet ลิงก์นี้ใช้ได้ 15 นาทีและใช้ได้ครั้งเดียว",
-    { url: link, label: "เข้าสู่ระบบ" },
-    "ถ้าคุณไม่ได้ขอลิงก์นี้ ไม่ต้องทำอะไร",
-  ]);
-}
-
 /** The same content as the Discord minutes post, without the attached files. */
 export function minutesMail(o: {
   title: string;
@@ -86,7 +68,7 @@ export function minutesMail(o: {
   ]);
 }
 
-export function notRecordedMail(o: { title: string; code: string; end?: RecordingEnd; api?: boolean }): Mail {
+export function notRecordedMail(o: { title: string; code: string; end?: RecordingEnd }): Mail {
   const room = `ห้อง Google Meet ${o.code}`;
   let why: string;
   if (o.end?.detail?.startsWith("container start failed")) {
@@ -111,7 +93,7 @@ export function notRecordedMail(o: { title: string; code: string; end?: Recordin
         why = `บันทึก${room}ไม่ได้ (${describeMeetEnd(o.end?.reason)})`;
     }
   }
-  return mail(`บันทึก Google Meet ไม่สำเร็จ - ${o.title}`, [why, ...(meetPageEnabled() && !o.api ? [{ url: `${base()}/meet`, label: "เริ่มบันทึกใหม่" }] : [])]);
+  return mail(`บันทึก Google Meet ไม่สำเร็จ - ${o.title}`, [why]);
 }
 
 export function consentMissingMail(o: { title: string; code: string }): Mail {
@@ -123,19 +105,5 @@ export function consentMissingMail(o: { title: string; code: string }): Mail {
 export function processingFailedMail(o: { id: string; title: string; startedAt: number; error: string }): Mail {
   return mail(`ประมวลผลบันทึกการประชุมไม่สำเร็จ - ${o.title}`, [
     `ประมวลผลการประชุม ${o.title} (${bangkokDateTime(o.startedAt)}) ไม่สำเร็จ ไฟล์เสียงยังเก็บไว้ (meeting id ${o.id})\nสาเหตุ: ${o.error.slice(0, 1500)}`,
-  ]);
-}
-
-export function calendarRefusedMail(o: { title: string; code: string; reason: RefusalReason | "start_failed" }): Mail {
-  const head = `บอทไม่ได้เข้าห้อง Google Meet ${o.code} ของนัด "${o.title}"`;
-  if (o.reason === "already_recording") {
-    return mail(`ยังไม่ได้บันทึก Google Meet - ${o.title}`, [
-      `${head} เพราะห้องนี้กำลังถูกบันทึกอยู่แล้ว บอทจะลองใหม่ทุกนาทีในช่วงเวลาเริ่มของนัดนี้ ถ้าห้องนี้กำลังบันทึกให้การประชุมอื่น เสียงช่วงนี้จะอยู่ในบันทึกของการประชุมนั้น`,
-    ]);
-  }
-  const why = o.reason === "busy" ? "ตอนนี้บันทึก Google Meet อยู่ 2 ห้องแล้ว ซึ่งเป็นจำนวนสูงสุด" : "เปิดเครื่องบันทึกไม่สำเร็จ";
-  return mail(`ไม่ได้บันทึก Google Meet - ${o.title}`, [
-    `${head} เพราะ${why} เริ่มบันทึกเองได้ที่หน้าเว็บ`,
-    { url: `${base()}/meet`, label: "เริ่มบันทึกเอง" },
   ]);
 }

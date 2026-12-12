@@ -1,6 +1,5 @@
 import { Client, Events, GatewayIntentBits } from "discord.js";
 import { startOutbox } from "./api/outbox.js";
-import { startCalendarPoller } from "./calendar/poller.js";
 import { config } from "./config.js";
 import { activeSessions } from "./recorder/session.js";
 import { activeMeets, MeetSession, type StartMeet } from "./meet/session.js";
@@ -16,7 +15,7 @@ const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
 });
 
-/** Both Google Meet triggers (the web page and the calendar) start recordings through this. */
+/** The API starts Google Meet recordings through this. */
 const startMeet: StartMeet = (meet) => MeetSession.start(meet, (m) => void processMeeting(client, m));
 
 client.on(Events.InteractionCreate, (interaction) => handleInteraction(client, interaction));
@@ -42,7 +41,6 @@ process.on("unhandledRejection", (err) => log.error("unhandled rejection", err))
 
 // Google Meet recordings run on Cloudflare and need no Discord login: re-attach them before anything can start a new one.
 await recoverUnfinished(client, "meet");
-if (c.CALENDAR_ICAL_URL) startCalendarPoller(startMeet);
 startOutbox();
 startWebServer({ startMeet });
 if (c.DISCORD_TOKEN) await client.login(c.DISCORD_TOKEN);

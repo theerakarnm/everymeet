@@ -165,14 +165,8 @@ test("recording -> segments -> aligned per-speaker tracks -> mixed mp3", async (
   ]);
 });
 
-test("signed access cookies", () => {
-  const id = pin.newSessionId();
-  assert.match(id, pin.SESSION_ID_RE);
-  const cookie = pin.signAccess(id, "secret".repeat(8), 60_000);
-  assert.ok(pin.verifyAccess(id, cookie, "secret".repeat(8)));
-  assert.ok(!pin.verifyAccess(pin.newSessionId(), cookie, "secret".repeat(8)), "cookie is bound to one meeting");
-  assert.ok(!pin.verifyAccess(id, cookie, "other".repeat(8)));
-  assert.ok(!pin.verifyAccess(id, pin.signAccess(id, "secret".repeat(8), -1), "secret".repeat(8)), "expired");
+test("new meeting ids match SESSION_ID_RE", () => {
+  assert.match(pin.newSessionId(), pin.SESSION_ID_RE);
 });
 
 test("short summary truncation stays under the limit", () => {

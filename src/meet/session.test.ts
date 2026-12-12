@@ -80,7 +80,7 @@ test("the recorder's state is followed quietly, and when everyone left the meeti
   const rec = remote(s.id);
   rec.status = { state: "waiting", segments: [] };
   await advance(5_000);
-  assert.equal(s.state, "waiting", "the web page shows the state, so it is polled every 5 s");
+  assert.equal(s.state, "waiting", "the API shows the state, so it is polled every 5 s");
   rec.status = { state: "recording", captureStartedAt: NOW + 40_000, consentPosted: true, segments: [] };
   await advance(5_000);
   assert.equal(s.state, "recording");
