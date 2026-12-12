@@ -4,12 +4,12 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";
 import { config } from "../config.js";
 import { parseMeetUrl } from "../meet/meet-url.js";
-import { listPrefix } from "../pipeline/usage.js";
 import { activeMeets, LONGEST_MEET_MS, MAX_MEET_RECORDINGS, MeetRefused, StorageUnavailable, type MeetSession, type StartMeet } from "../meet/session.js";
-import { keys } from "../storage/keys.js";
-import { loadLocal, loadRemote, saveLocal, saveRemote, type MeetManifest } from "../storage/manifest.js";
+import { listPrefix } from "../pipeline/usage.js";
 import { artifactsOf } from "../storage/artifacts.js";
-import { getText, listKeys, listObjects, presign } from "../storage/r2.js";
+import { keys } from "../storage/keys.js";
+import { loadLocal, loadRemote, saveLocal, saveRemote, type ApiOwner, type MeetManifest } from "../storage/manifest.js";
+import { deleteObject, getText, listKeys, listObjects, presign, putText } from "../storage/r2.js";
 import { pLimit } from "../util/limit.js";
 import { logger } from "../util/log.js";
 import { generatePin, hashPin, SESSION_ID_RE } from "../util/pin.js";
@@ -17,8 +17,9 @@ import { clientIp } from "../web/client-ip.js";
 import { forgetManifest } from "../web/manifest-cache.js";
 import { RateLimit } from "../web/rate-limit.js";
 import { findClient } from "./clients.js";
+import { deleteRecording } from "./delete.js";
 import { recordingView, type RecordingView } from "./events.js";
-import { sumUsage, type UsageWindow } from "./usage.js";
+import { sumUsage, type CountedRecording, type UsageTombstone, type UsageWindow } from "./usage.js";
 import { resolveWebhookUrl } from "./webhook-url.js";
 
 const log = logger("api");
@@ -50,12 +51,13 @@ const startBody = z.strictObject({
 export const fail = (c: Context, status: ContentfulStatusCode, code: string, message: string) => c.json({ error: { code, message } }, status);
 
 /** The caller's own Meet recording: the live session first, else the local, else the R2 manifest. Other clients' and Discord recordings are not found. */
-export async function findRecording(client: string, id: string): Promise<{ m: MeetManifest; live?: MeetSession } | undefined> {
+export async function findRecording(client: string, id: string): Promise<{ m: MeetManifest; api: ApiOwner; live?: MeetSession } | undefined> {
   if (!SESSION_ID_RE.test(id)) return undefined;
   const live = [...activeMeets.values()].find((s) => s.id === id);
   const m = live?.manifest ?? loadLocal(id) ?? (await loadRemote(id));
-  if (!m?.meet || m.meet.api?.client !== client) return undefined;
-  return { m, live };
+  const api = m?.meet?.api;
+  if (!m?.meet || api?.client !== client) return undefined;
+  return { m, api, live };
 }
 
 class UsageScanTooLarge extends Error {}
@@ -81,6 +83,38 @@ async function ownerRecordingsAround(client: string, ownerId: string, w: UsageWi
   const load = pLimit(8);
   const found = await Promise.all(ids.map((id) => load(() => findRecording(client, id))));
   return found.filter((r) => r !== undefined).map((r) => recordingView(r.m, r.live));
+}
+
+/** The usage tombstones of the caller's deleted recordings of `ownerId` that ended in `w`; at most `budget` are read. */
+async function deletedRecordingsIn(client: string, ownerId: string, w: UsageWindow, budget: number): Promise<UsageTombstone[]> {
+  const inWindow: string[] = [];
+  let cursor: string | undefined;
+  let pastWindow = false;
+  do {
+    const page = await listKeys(keys.usageTombstonePrefix(client, ownerId), 1000, cursor);
+    for (const key of page.keys) {
+      const { endedAt } = keys.usageTombstoneEntry(key);
+      // Newest end first: every later key ended before the window too.
+      if (endedAt < w.from) {
+        pastWindow = true;
+        break;
+      }
+      if (endedAt < w.to) inWindow.push(key);
+    }
+    if (inWindow.length > budget) throw new UsageScanTooLarge();
+    cursor = page.cursor;
+  } while (cursor && !pastWindow);
+  const load = pLimit(8);
+  const bodies = await Promise.all(inWindow.map((key) => load(() => getText(key))));
+  return bodies.flatMap((body) => (body === undefined ? [] : [JSON.parse(body)]));
+}
+
+/** Kept and deleted recordings of `ownerId` for /usage; a delete that failed halfway left both, and counts once. */
+async function usageRecordings(client: string, ownerId: string, w: UsageWindow): Promise<CountedRecording[]> {
+  const kept = await ownerRecordingsAround(client, ownerId, w);
+  const keptIds = new Set(kept.map((r) => r.id));
+  const deleted = await deletedRecordingsIn(client, ownerId, w, MAX_USAGE_SCAN - kept.length);
+  return [...kept, ...deleted.filter((t) => !keptIds.has(t.id))];
 }
 
 /** /api/v1: Bearer API keys, per-client rate limits, JSON in and out (docs/api.md). */
@@ -236,14 +270,27 @@ export function apiRoutes(deps: { startMeet: StartMeet }): Hono<ApiEnv> {
     if (w.from >= w.to || w.to - w.from > MAX_USAGE_WINDOW_MS) {
       return fail(c, 400, "invalid_request", "from must be before to, and the window at most 366 days.");
     }
-    let recordings: RecordingView[];
+    let recordings: CountedRecording[];
     try {
-      recordings = await ownerRecordingsAround(client, ownerId, w);
+      recordings = await usageRecordings(client, ownerId, w);
     } catch (err) {
       if (!(err instanceof UsageScanTooLarge)) throw err;
       return fail(c, 422, "window_too_large", `This owner has more than ${MAX_USAGE_SCAN} recordings in or near the window; ask for a shorter window.`);
     }
     return c.json({ ownerId, from: new Date(w.from).toISOString(), to: new Date(w.to).toISOString(), ...sumUsage(recordings, w) });
+  });
+
+  /** Deletes a final recording's files and owner list entry; /usage keeps only its numbers. */
+  app.delete("/recordings/:id", async (c) => {
+    const client = c.get("client");
+    const r = await findRecording(client, c.req.param("id"));
+    if (!r) return fail(c, 404, "not_found", "No such recording for this API key.");
+    if (r.live || (r.m.status !== "done" && r.m.status !== "failed")) {
+      return fail(c, 409, "recording_active", "The recording is still running or processing; delete it once it is done or failed.");
+    }
+    await deleteRecording({ listObjects, deleteObject, putText }, r.m, r.api, Date.now());
+    log.info(`API client ${client} deleted ${r.m.id}`);
+    return c.body(null, 204);
   });
 
   /** A new PIN for the playback page, returned once; only its hash is stored, and the previous PIN stops working. */

@@ -55,7 +55,7 @@ function listPage(prefix: string, limit: number, cursor?: string) {
 }
 
 /** Replaces the R2 client with an in-memory bucket. Call before importing code that uses it. */
-export function mockR2(opts: { failPuts?: (key: string) => boolean; failLists?: () => boolean; failDeletes?: () => boolean } = {}): void {
+export function mockR2(opts: { failPuts?: (key: string) => boolean; failLists?: () => boolean; failDeletes?: (key: string) => boolean } = {}): void {
   const put = (key: string, body: Buffer) => {
     if (opts.failPuts?.(key)) throw new Error("R2 unavailable");
     r2.set(key, body);
@@ -66,7 +66,7 @@ export function mockR2(opts: { failPuts?: (key: string) => boolean; failLists?: 
       putText: async (key: string, body: string) => put(key, Buffer.from(body, "utf8")),
       getText: async (key: string) => r2Text(key),
       deleteObject: async (key: string) => {
-        if (opts.failDeletes?.()) throw new Error("R2 unavailable");
+        if (opts.failDeletes?.(key)) throw new Error("R2 unavailable");
         r2.delete(key);
       },
       downloadTo: async (key: string, path: string) => {

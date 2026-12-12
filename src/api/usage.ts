@@ -58,6 +58,12 @@ export interface CountedRecording {
   usage: RecordingUsage | null;
 }
 
+/** What /usage keeps of a deleted recording: when it ended and what it used; no title, metadata or delivery. */
+export interface UsageTombstone extends CountedRecording {
+  id: string;
+  endedAt: string;
+}
+
 export interface UsageTotals {
   count: number;
   recordedSeconds: number;

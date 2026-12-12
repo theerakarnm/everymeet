@@ -9,7 +9,7 @@ import { usageTimes, usageView, type RecordingTimes, type RecordingUsage } from 
 
 const log = logger("webhooks");
 
-export type WebhookType = "recording.notice_failed" | "recording.ended" | "recording.failed" | "minutes.ready";
+export type WebhookType = "recording.notice_failed" | "recording.ended" | "recording.failed" | "minutes.ready" | "recording.deleted";
 export type ApiState = "starting" | "joining" | "waiting" | "recording" | "processing" | "done" | "failed";
 
 /** A recording as the API and webhooks show it. */
@@ -76,17 +76,20 @@ export function recordingView(m: MeetManifest, live?: { state: RecordingState; s
 /** One webhook to send, with what its type adds to the Recording. */
 export type WebhookEvent =
   | { type: "recording.notice_failed" | "recording.ended" | "recording.failed" }
-  | { type: "minutes.ready"; summaryShort: string; artifacts: readonly Artifact[] };
+  | { type: "minutes.ready"; summaryShort: string; artifacts: readonly Artifact[] }
+  | { type: "recording.deleted"; deletedAt: number };
 
-/** What each webhook tells about usage: the model spend only once it is final. */
-const WEBHOOK_USAGE: Record<WebhookType, (u: UsageCounters | undefined) => RecordingUsage | RecordingTimes | null> = {
+type RecordingEvent = Exclude<WebhookEvent, { type: "recording.deleted" }>;
+
+/** What each webhook about a kept recording tells about usage: the model spend only once it is final. */
+const WEBHOOK_USAGE: Record<RecordingEvent["type"], (u: UsageCounters | undefined) => RecordingUsage | RecordingTimes | null> = {
   "recording.notice_failed": () => null,
   "recording.ended": usageTimes,
   "recording.failed": usageView,
   "minutes.ready": usageView,
 };
 
-function webhookData(m: MeetManifest, e: WebhookEvent): object {
+function recordingData(m: MeetManifest, e: RecordingEvent): object {
   const usage = WEBHOOK_USAGE[e.type](m.usage);
   if (e.type !== "minutes.ready") return { ...recordingView(m), usage };
   return { ...recordingView(m, undefined, e.summaryShort), usage, artifacts: e.artifacts };
@@ -94,10 +97,12 @@ function webhookData(m: MeetManifest, e: WebhookEvent): object {
 
 /** Queues a webhook for an API recording that has a webhook URL; other recordings are ignored. Never throws. */
 export function emitWebhook(m: MeetManifest, e: WebhookEvent): void {
-  const url = m.meet.api?.webhookUrl;
-  if (!url) return;
+  const api = m.meet.api;
+  if (!api?.webhookUrl) return;
   try {
-    enqueueWebhook(url, e.type, webhookData(m, e));
+    // A deleted recording is told by id alone: nothing that the delete was meant to remove.
+    const data = e.type === "recording.deleted" ? { id: m.id, ownerId: api.ownerId, deletedAt: iso(e.deletedAt) } : recordingData(m, e);
+    enqueueWebhook(api.webhookUrl, e.type, data);
   } catch (err) {
     log.error(`could not queue webhook ${e.type} for ${m.id}`, err);
   }
