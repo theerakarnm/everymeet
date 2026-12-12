@@ -100,8 +100,7 @@ test("minutes.ready lists the recording's files with type and size, and carries 
       { name: "transcript.txt", contentType: "text/plain; charset=utf-8", bytes: size(keys.transcript(id)) },
     ]);
     assert.ok(!body.includes("X-Amz") && !body.includes('"url"'), "no presigned link");
-    const { pin } = JSON.parse(r2.get(keys.manifest(id))!.toString("utf8"));
-    assert.ok(!("pin" in JSON.parse(body).data) && !body.includes(pin.hash), "no PIN");
+    assert.ok(!("pin" in JSON.parse(body).data), "no PIN");
     assert.ok(!body.includes(SPOKEN), "no transcript text");
   } finally {
     mock.timers.reset();

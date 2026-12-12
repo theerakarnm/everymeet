@@ -124,6 +124,6 @@ test("an owner's recordings are listed newest first, page by page, only for the 
   assert.equal(one.state, "done");
   assert.equal(one.durationSeconds, 60);
   assert.equal(one.summaryShort, "สรุปสั้น");
-  assert.equal(one.playbackUrl, `https://meet.example.com/m/${newer}`);
+  assert.equal("playbackUrl" in one, false);
   assert.equal((await api("/recordings?ownerId=")).status, 400);
 });

@@ -3,24 +3,22 @@ import assert from "node:assert/strict";
 import "../test/setup.js";
 import { calendarRefusedMail, loginMail, minutesMail, notRecordedMail } from "./messages.js";
 
-test("the minutes email carries the short summary, the playback link, the PIN, and the note, in text and HTML", () => {
+test("the minutes email carries the short summary and the note, in text and HTML, and no PIN or playback link", () => {
   const m = minutesMail({
-    id: "AbCdEfGhIjKlMnOp",
     title: "Weekly <standup>",
     startedAt: Date.UTC(2026, 10, 23, 3, 0),
     seconds: 3720,
     startedBy: "alice@planthia.test",
     endReason: "การประชุม Google Meet จบแล้ว",
     shortSummary: "**ภาพรวม:** วางแผน sprint",
-    pin: "042137",
     note: "ถอดเสียงไม่สำเร็จ 1 จาก 4 ช่วง",
   });
   assert.equal(m.subject, "สรุปการประชุม - Weekly <standup>");
-  for (const part of ["**ภาพรวม:** วางแผน sprint", "PIN: 042137", "https://meet.example.com/m/AbCdEfGhIjKlMnOp", "1 ชม. 2 นาที", "⚠️ ถอดเสียงไม่สำเร็จ", "alice@planthia.test"]) {
+  for (const part of ["**ภาพรวม:** วางแผน sprint", "1 ชม. 2 นาที", "⚠️ ถอดเสียงไม่สำเร็จ", "alice@planthia.test"]) {
     assert.ok(m.text.includes(part), part);
   }
   assert.match(m.html, /<strong>ภาพรวม:<\/strong> วางแผน sprint/);
-  assert.match(m.html, /href="https:\/\/meet\.example\.com\/m\/AbCdEfGhIjKlMnOp"/);
+  assert.ok(!m.text.includes("PIN") && !m.html.includes("/m/"), "no playback page to point to");
   assert.ok(m.html.includes("Weekly &lt;standup&gt;"), "titles are escaped in HTML");
   assert.ok(!m.html.includes("<standup>"));
 });

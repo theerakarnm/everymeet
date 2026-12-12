@@ -165,14 +165,7 @@ test("recording -> segments -> aligned per-speaker tracks -> mixed mp3", async (
   ]);
 });
 
-test("PIN hashing and signed access cookies", () => {
-  const p = pin.generatePin();
-  assert.match(p, /^\d{6}$/);
-  const h = pin.hashPin(p);
-  assert.ok(pin.verifyPin(p, h.salt, h.hash));
-  assert.ok(!pin.verifyPin(p === "000000" ? "000001" : "000000", h.salt, h.hash));
-  assert.ok(!pin.verifyPin("12ab56", h.salt, h.hash));
-
+test("signed access cookies", () => {
   const id = pin.newSessionId();
   assert.match(id, pin.SESSION_ID_RE);
   const cookie = pin.signAccess(id, "secret".repeat(8), 60_000);

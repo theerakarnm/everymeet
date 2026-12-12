@@ -19,7 +19,7 @@ const { loadLocal, saveLocal, meetingDir } = await import("../storage/manifest.j
 const { keys } = await import("../storage/keys.js");
 const { TrackWriter } = await import("../recorder/track-writer.js");
 const { SAMPLE_RATE, SEGMENT_SAMPLES } = await import("../config.js");
-const { verifyPin, newSessionId } = await import("../util/pin.js");
+const { newSessionId } = await import("../util/pin.js");
 const { pendingWebhooks } = await import("../api/outbox.js");
 const { totalCostUsd } = await import("./usage.js");
 
@@ -120,14 +120,13 @@ function discord(channelNames: string[], blocked: string[] = []) {
 
 function readPost(payload: any) {
   const embed = payload.embeds[0].toJSON();
-  const button = payload.components[0].toJSON().components[0];
   const files = Object.fromEntries(payload.files.map((f: any) => [f.name, f.attachment.toString("utf8")]));
-  return { content: payload.content as string, embed, button, files };
+  return { content: payload.content as string, embed, components: payload.components, files };
 }
 
 const manifestIn = (id: string) => JSON.parse(r2Text(keys.manifest(id))!);
 
-test("a finished meeting ends up in R2 and in #meeting-of-minutes with Thai minutes, transcript and a PIN link", async () => {
+test("a finished meeting ends up in R2 and in #meeting-of-minutes with Thai minutes and the transcript, and no PIN or playback link", async () => {
   const m = recordedMeeting();
   const calls = openRouter();
   const { client, posts } = discord(["general", "meeting-of-minutes"]);
@@ -172,19 +171,16 @@ test("a finished meeting ends up in R2 and in #meeting-of-minutes with Thai minu
   const post = readPost(posts[0]!.payload);
   assert.equal(post.embed.description, SHORT);
   assert.match(post.embed.title, /สรุปการประชุม - daily-standup/);
-  assert.equal(post.button.url, `https://meet.example.com/m/${m.id}`);
-  const pin = post.content.match(/PIN: `(\d{6})`/)?.[1];
-  assert.ok(pin, "PIN is in the message");
+  assert.equal(post.components, undefined, "no button to a playback page");
+  assert.doesNotMatch(post.content, /PIN/);
   const transcriptFile = Object.entries(post.files).find(([n]) => n.startsWith("transcript-"))![1];
   const summaryFile = Object.entries(post.files).find(([n]) => n.startsWith("summary-full-"))![1];
   assert.equal(transcriptFile, transcript, "full transcript attached");
   assert.equal(summaryFile, FULL, "full summary attached");
 
-  // Manifest: done, PIN stored only as a hash that matches the posted PIN.
   const saved = manifestIn(m.id);
   assert.equal(saved.status, "done");
-  assert.ok(verifyPin(pin, saved.pin.salt, saved.pin.hash));
-  assert.ok(!JSON.stringify(saved).includes(`"${pin}"`), "the PIN itself is never stored");
+  assert.equal("pin" in saved, false, "no PIN is made");
   assert.equal(existsSync(meetingDir(m.id)), false, "local working files are cleaned up");
 });
 
@@ -350,9 +346,6 @@ test("a Google Meet recording stored only in R2 gets speech detection, unnamed u
   const mail = sentEmails[0]!;
   assert.equal(mail.subject, "สรุปการประชุม - Weekly standup");
   assert.ok(mail.text.includes(SHORT));
-  assert.ok(mail.text.includes(`https://meet.example.com/m/${id}`));
-  const pin = mail.text.match(/PIN: (\d{6})/)?.[1];
-  assert.ok(pin && verifyPin(pin, saved.pin.salt, saved.pin.hash), "the emailed PIN opens the page");
   assert.match(fullPrompt, /Google Meet "Weekly standup"/);
 });
 
@@ -393,7 +386,7 @@ const apiMeet = (delivery: "email" | "webhook", o: { silent?: boolean } = {}) =>
     : { ...m, meet: { ...m.meet, trigger: "api" as const, api } };
 };
 
-test("a Google Meet API recording in webhook mode emails nobody and queues minutes.ready with the short summary but no PIN", async () => {
+test("a Google Meet API recording in webhook mode emails nobody and queues minutes.ready with the short summary but no PIN or playback link", async () => {
   const m = apiMeet("webhook");
   sentEmails.length = 0;
   mockOpenRouter((call) =>
@@ -407,7 +400,7 @@ test("a Google Meet API recording in webhook mode emails nobody and queues minut
   const ready = pendingWebhooks().map((e) => JSON.parse(e.body)).find((b) => b.data.id === m.id && b.type === "minutes.ready")!;
   assert.equal(ready.data.state, "done");
   assert.equal(ready.data.summaryShort, SHORT);
-  assert.equal(ready.data.playbackUrl, `https://meet.example.com/m/${m.id}`);
+  assert.equal("playbackUrl" in ready.data, false);
   assert.equal("pin" in ready.data, false);
 });
 

@@ -8,7 +8,6 @@ import { emailStarter, meetingDir, saveEverywhere, saveLocal, unfinishedLocal, t
 import { artifactsOf } from "../storage/artifacts.js";
 import { keys } from "../storage/keys.js";
 import { listObjects, putFile, putText } from "../storage/r2.js";
-import { generatePin, hashPin } from "../util/pin.js";
 import { pLimit } from "../util/limit.js";
 import { logger } from "../util/log.js";
 import { markMeetSpeech } from "../meet/speech.js";
@@ -83,11 +82,7 @@ async function run(client: Client, m: Manifest): Promise<void> {
     usage.storageBytes = totalBytes(stored);
     const artifacts = artifactsOf(keys.meetingPrefix(m.id), stored);
 
-    // 4. PIN, then the minutes: by email for Google Meet, in Discord otherwise. Only the hash is stored.
-    const pin = generatePin();
-    m.pin = hashPin(pin);
-    await saveEverywhere(m);
-
+    // 4. The minutes: by email for Google Meet, in Discord otherwise.
     const notes: string[] = [];
     if (m.recovered) {
       notes.push(
@@ -101,10 +96,9 @@ async function run(client: Client, m: Manifest): Promise<void> {
     if (m.meet) {
       const starter = emailStarter(m);
       // Webhook mode: the caller sends its own emails after minutes.ready. Nobody spoke: only the starter is told.
-      if (starter) await emailMinutes(m, t.lines.length > 0 ? m.meet.recipients : [starter], { pin, shortSummary: short, note });
+      if (starter) await emailMinutes(m, t.lines.length > 0 ? m.meet.recipients : [starter], { shortSummary: short, note });
     } else {
       m.outputs.postedMessageUrl = await publishMinutes(client, m, {
-        pin,
         shortSummary: short,
         fullSummary: full,
         transcript: t.text,
@@ -141,13 +135,9 @@ async function run(client: Client, m: Manifest): Promise<void> {
   }
 }
 
-/**
- * Emails the minutes to each recipient on their own; fails only when nobody got them.
- * No idempotency key: processing that is retried after a crash makes a new PIN, so a second email is the correct one.
- */
-async function emailMinutes(m: MeetManifest, recipients: string[], o: { pin: string; shortSummary: string; note?: string }): Promise<void> {
+/** Emails the minutes to each recipient on their own; fails only when nobody got them. */
+async function emailMinutes(m: MeetManifest, recipients: string[], o: { shortSummary: string; note?: string }): Promise<void> {
   const mail = minutesMail({
-    id: m.id,
     title: m.meet.title,
     startedAt: m.startedAt,
     seconds: totalSamples(m) / SAMPLE_RATE,
