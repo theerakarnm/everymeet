@@ -167,7 +167,9 @@ meetings/<id>/debug/failure.png      screenshot when a Meet join fails
 meetings/<id>/tracks/<user>.ogg      per-speaker audio (Opus 32 kbps)
 meetings/<id>/meeting.mp3            mixed audio (64 kbps, ~29 MB/hour)
 meetings/<id>/transcript.txt
+meetings/<id>/transcript.json        transcript lines as data, for the API
 meetings/<id>/summary-full.md, summary-short.md
+usage-tombstones/<client>/<owner>/*.json  usage numbers of recordings deleted over the API
 ```
 
 ## Google Meet recording

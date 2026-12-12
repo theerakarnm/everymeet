@@ -52,12 +52,12 @@ cd meet && npm run meet:login   # one-time bot Google account sign-in (podman)
 | `src/config.ts` | Zod env schema (fails fast at boot) plus shared constants (24 kHz sample rate, 5-min segments) |
 | `src/recorder/` | Voice session lifecycle, per-speaker PCM track writer, 5-min FLAC segment uploader |
 | `src/pipeline/` | Meeting processing: `plan.ts` (pure planning math), `assemble`, `transcribe`, `summarize`, `publish`, `run` (orchestrator), `openrouter` (API client) |
-| `src/storage/` | `manifest.json` state model and the R2 client |
+| `src/storage/` | `manifest.json` state model, the R2 client, and which stored files are artifacts (artifacts.ts) |
 | `src/storage/keys.ts` | R2 key builders, import-free so the Worker can bundle them |
 | `src/meet/` | Google Meet side of the bot: MeetSession (poll, email notices, manifest, activeMeets), recorder client, VAD, link parsing, shared protocol.ts |
 | `src/web/` | Hono playback server, PIN flow, signed cookies, `/meet` magic-link login for `ALLOWED_EMAILS` and the recorder page (meet-routes.ts), Thai HTML templates |
 | `src/calendar/` | Calendar trigger: iCal feed reader (feed.ts, occurrences, Meet link, organizer, recipients), poller (poller.ts, every minute, organizers on `ALLOWED_EMAILS` only), occurrences already acted on (handled.ts, `DATA_DIR/calendar-handled.json`) |
-| `src/api/` | HTTP API under /api/v1: API keys (clients.ts), routes, Standard Webhooks signatures, durable webhook outbox (outbox.ts, the only webhook I/O is webhook-send.ts), event and Recording view (events.ts) |
+| `src/api/` | HTTP API under /api/v1: API keys (clients.ts), routes, Standard Webhooks signatures, durable webhook outbox (outbox.ts, the only webhook I/O is webhook-send.ts), event and Recording view (events.ts), recording delete with its usage tombstone (delete.ts) |
 | `src/email/` | Resend client (send.ts, the only email I/O) and Thai email builders (messages.ts) |
 | `src/util/` | ffmpeg wrappers, concurrency limiter, logger, PIN/crypto helpers, time formatting, wav |
 | `src/test/setup.ts` | Shared test setup: fake env, in-memory R2, scripted OpenRouter fetch, fake email sender (mockEmail, sentEmails), fake webhook sender (mockWebhooks, sentWebhooks), fake meet recorder |
