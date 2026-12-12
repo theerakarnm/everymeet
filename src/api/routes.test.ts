@@ -64,7 +64,7 @@ test("a client starts a recording, reads it, and stops it; another client can ne
     ownerId: "team-1",
     metadata: { plan: "pro" },
     webhookUrl: "https://service.example.com/hooks/everymeet",
-    options: { language: "th", maxDurationMin: 240 },
+    options: { language: "th", summaryLevel: "detailed", maxDurationMin: 240 },
   });
   assert.equal(s.manifest.meet.trigger, "api");
   assert.ok(worker.recordings.has(body.id));
@@ -95,7 +95,7 @@ test("bad input is refused with a code: the body, the Meet link, and the webhook
   assert.equal(activeMeets.get("abc-defg-hij")!.manifest.meet.api!.webhookUrl, "https://other.example.com/h");
 });
 
-test("per-recording language, summary instructions and duration limit are checked at the start, stored, and the limit reaches the recorder", async () => {
+test("per-recording language, summary level, summary instructions and duration limit are checked at the start, stored, and the limit reaches the recorder", async () => {
   const codeOf = async (res: Response) => [res.status, (await res.json()).error.code];
   for (const bad of [
     { language: "xx" },
@@ -106,16 +106,18 @@ test("per-recording language, summary instructions and duration limit are checke
     { maxDurationMin: "30" },
     { summaryInstructions: "a".repeat(2001) },
     { summaryInstructions: "\u0007 " },
+    { summaryLevel: "short" },
   ]) {
     assert.deepEqual(await codeOf(await start(bad)), [400, "invalid_request"], JSON.stringify(bad));
   }
   assert.equal(activeMeets.size, 0, "nothing was started");
-  const res = await start({ language: "en", maxDurationMin: 30, summaryInstructions: "Focus on\u0000 budget items.\nList owners." });
+  const res = await start({ language: "en", summaryLevel: "basic", maxDurationMin: 30, summaryInstructions: "Focus on\u0000 budget items.\nList owners." });
   assert.equal(res.status, 201);
   const body = await res.json();
   assert.equal(JSON.stringify(body).includes("budget"), false, "the instructions are never in an answer");
   assert.deepEqual(activeMeets.get("abc-defg-hij")!.manifest.meet.api!.options, {
     language: "en",
+    summaryLevel: "basic",
     summaryInstructions: "Focus on budget items.\nList owners.",
     maxDurationMin: 30,
   });
