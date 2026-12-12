@@ -5,6 +5,7 @@ import { config, SAMPLE_RATE, SEGMENT_SAMPLES } from "../config.js";
 import { sendEmail } from "../email/send.js";
 import { minutesMail, processingFailedMail } from "../email/messages.js";
 import { emailStarter, meetingDir, saveEverywhere, saveLocal, unfinishedLocal, type Manifest, type MeetManifest } from "../storage/manifest.js";
+import { artifactsOf } from "../storage/artifacts.js";
 import { keys } from "../storage/keys.js";
 import { listObjects, putFile, putText } from "../storage/r2.js";
 import { generatePin, hashPin } from "../util/pin.js";
@@ -13,10 +14,10 @@ import { logger } from "../util/log.js";
 import { markMeetSpeech } from "../meet/speech.js";
 import { MeetSession } from "../meet/session.js";
 import { buildRawTracks, encodeTracks, mixTracks, totalSamples } from "./assemble.js";
-import { transcribeMeeting } from "./transcribe.js";
+import { transcribeMeeting, transcriptEntries } from "./transcribe.js";
 import { fullSummary, shortSummary } from "./summarize.js";
 import { notifyFailure, publishMinutes } from "./publish.js";
-import { meterInto, prefixBytes, restartProcessingUsage, speechSecondsOf } from "./usage.js";
+import { listPrefix, meterInto, prefixBytes, restartProcessingUsage, speechSecondsOf, totalBytes } from "./usage.js";
 
 const log = logger("pipeline");
 /** ffmpeg and transcription are heavy; process at most two meetings at once. */
@@ -57,6 +58,7 @@ async function run(client: Client, m: Manifest): Promise<void> {
     // 2. Transcript.
     const t = await transcribeMeeting(m, raw, meter);
     await putText(keys.transcript(m.id), t.text);
+    await putText(keys.transcriptJson(m.id), JSON.stringify(transcriptEntries(m, t.lines)), "application/json");
     m.outputs.transcript = keys.transcript(m.id);
     log.info(`${m.id}: ${t.lines.length} lines from ${t.totalChunks} requests (${t.failedChunks} failed) via ${t.modelsUsed.join(", ")}`);
 
@@ -76,7 +78,10 @@ async function run(client: Client, m: Manifest): Promise<void> {
     m.outputs.summaryShort = keys.summaryShort(m.id);
 
     // Before the minutes go out, so a listing error cannot fail a sent meeting; excludes the manifest's last rewrites.
-    usage.storageBytes = await prefixBytes(listObjects, keys.meetingPrefix(m.id));
+    // Every artifact is written by now, so this one listing gives both the stored bytes and the artifact list.
+    const stored = await listPrefix(listObjects, keys.meetingPrefix(m.id));
+    usage.storageBytes = totalBytes(stored);
+    const artifacts = artifactsOf(keys.meetingPrefix(m.id), stored);
 
     // 4. PIN, then the minutes: by email for Google Meet, in Discord otherwise. Only the hash is stored.
     const pin = generatePin();
@@ -109,7 +114,7 @@ async function run(client: Client, m: Manifest): Promise<void> {
 
     m.status = "done";
     await saveEverywhere(m);
-    if (m.meet) emitWebhook(m, "minutes.ready", short);
+    if (m.meet) emitWebhook(m, { type: "minutes.ready", summaryShort: short, artifacts });
     log.info(`done ${m.id} in ${Math.round((Date.now() - started) / 1000)}s`);
     if (config().CLEANUP_LOCAL) rmSync(meetingDir(m.id), { recursive: true, force: true });
   } catch (err) {
@@ -129,7 +134,7 @@ async function run(client: Client, m: Manifest): Promise<void> {
         await sendEmail({ to: starter, ...processingFailedMail({ id: m.id, title: m.meet.title, startedAt: m.startedAt, error: m.error }) })
           .catch((e) => log.error(`could not email the failure of ${m.id}`, e));
       }
-      emitWebhook(m, "recording.failed");
+      emitWebhook(m, { type: "recording.failed" });
     } else {
       await notifyFailure(client, m, m.error);
     }

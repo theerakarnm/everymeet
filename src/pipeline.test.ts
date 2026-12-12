@@ -13,7 +13,7 @@ const { buildRawTracks, mixTracks, totalSamples } = await import("./pipeline/ass
 const plan = await import("./pipeline/plan.js");
 const pin = await import("./util/pin.js");
 const { truncate } = await import("./pipeline/summarize.js");
-const { formatTranscript } = await import("./pipeline/transcribe.js");
+const { formatTranscript, transcriptEntries } = await import("./pipeline/transcribe.js");
 
 const sec = (s: number) => Math.round(s * SAMPLE_RATE);
 
@@ -67,17 +67,17 @@ test("plan: turns merge short pauses, split long ones, and map back to meeting t
 
 test("plan: lines are interleaved by time and same-speaker runs are joined", () => {
   const lines = plan.mergeLines([
-    { userId: "b", start: sec(20), text: "ครับ" },
-    { userId: "a", start: sec(1), text: "สวัสดีครับ" },
-    { userId: "a", start: sec(5), text: "เริ่ม sprint planning" },
-    { userId: "a", start: sec(40), text: "ต่อเลย" },
+    { userId: "b", start: sec(20), end: sec(21), text: "ครับ" },
+    { userId: "a", start: sec(1), end: sec(4), text: "สวัสดีครับ" },
+    { userId: "a", start: sec(5), end: sec(9), text: "เริ่ม sprint planning" },
+    { userId: "a", start: sec(40), end: sec(42), text: "ต่อเลย" },
   ]);
   assert.deepEqual(
-    lines.map((l) => [l.userId, l.text]),
+    lines.map((l) => [l.userId, l.text, l.end]),
     [
-      ["a", "สวัสดีครับ เริ่ม sprint planning"],
-      ["b", "ครับ"],
-      ["a", "ต่อเลย"],
+      ["a", "สวัสดีครับ เริ่ม sprint planning", sec(9)],
+      ["b", "ครับ", sec(21)],
+      ["a", "ต่อเลย", sec(42)],
     ],
   );
 });
@@ -152,12 +152,17 @@ test("recording -> segments -> aligned per-speaker tracks -> mixed mp3", async (
   );
   assert.ok(Math.abs(dur - totalSec) < 1, `mixed duration ${dur}s should be ~${totalSec}s`);
 
-  const transcript = formatTranscript(m, [
-    { userId: "a", start: sec(1), text: "สวัสดีครับ" },
-    { userId: "b", start: sec(298), text: "deploy วันศุกร์" },
-  ]);
+  const lines = [
+    { userId: "a", start: sec(1), end: sec(2.5), text: "สวัสดีครับ" },
+    { userId: "b", start: sec(298), end: sec(301.25), text: "deploy วันศุกร์" },
+  ];
+  const transcript = formatTranscript(m, lines);
   assert.match(transcript, /\[00:00:01\] Alice: สวัสดีครับ/);
   assert.match(transcript, /\[00:04:58\] Bob: deploy วันศุกร์/);
+  assert.deepEqual(transcriptEntries(m, lines), [
+    { start: 1, end: 2.5, speaker: "Alice", text: "สวัสดีครับ" },
+    { start: 298, end: 301.25, speaker: "Bob", text: "deploy วันศุกร์" },
+  ]);
 });
 
 test("PIN hashing and signed access cookies", () => {
@@ -254,10 +259,12 @@ test("a Google Meet transcript names no speakers in its lines", () => {
     },
     participants: { meet: { displayName: "เสียงรวมจาก Google Meet", utterances: [], segments: [], uploaded: [] } },
   };
-  const t = formatTranscript(m, [
-    { userId: "meet", start: sec(1), text: "สวัสดีครับ" },
-    { userId: "meet", start: sec(3), text: "สวัสดีค่ะ" },
-  ]);
+  const lines = [
+    { userId: "meet", start: sec(1), end: sec(2), text: "สวัสดีครับ" },
+    { userId: "meet", start: sec(3), end: sec(4), text: "สวัสดีค่ะ" },
+  ];
+  const t = formatTranscript(m, lines);
+  assert.deepEqual(transcriptEntries(m, lines)[0], { start: 1, end: 2, text: "สวัสดีครับ" });
   assert.match(t, /การประชุม: Weekly standup \(Google Meet abc-defg-hij\)/);
   assert.match(t, /ผู้พูด: เสียงรวมจาก Google Meet/);
   assert.match(t, /\n\[00:00:01\] สวัสดีครับ\n\[00:00:03\] สวัสดีค่ะ\n/);

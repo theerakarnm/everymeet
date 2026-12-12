@@ -86,14 +86,21 @@ export interface StoredObject {
 /** One page of objects under a prefix; pass the returned cursor to continue. */
 export type ObjectLister = (prefix: string, limit: number, cursor?: string) => Promise<{ objects: StoredObject[]; cursor?: string }>;
 
-/** Total bytes stored under `prefix`, paging through the listing. */
-export async function prefixBytes(list: ObjectLister, prefix: string, pageSize = 1000): Promise<number> {
-  let bytes = 0;
+/** Every object under `prefix`, paging through the listing. */
+export async function listPrefix(list: ObjectLister, prefix: string, pageSize = 1000): Promise<StoredObject[]> {
+  const objects: StoredObject[] = [];
   let cursor: string | undefined;
   do {
     const page = await list(prefix, pageSize, cursor);
-    for (const o of page.objects) bytes += o.size;
+    objects.push(...page.objects);
     cursor = page.cursor;
   } while (cursor);
-  return bytes;
+  return objects;
+}
+
+export const totalBytes = (objects: readonly StoredObject[]): number => objects.reduce((sum, o) => sum + o.size, 0);
+
+/** Total bytes stored under `prefix`, paging through the listing. */
+export async function prefixBytes(list: ObjectLister, prefix: string, pageSize = 1000): Promise<number> {
+  return totalBytes(await listPrefix(list, prefix, pageSize));
 }

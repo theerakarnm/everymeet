@@ -227,7 +227,7 @@ export class MeetSession {
     // The Meet chat notice is the only consent notice; if it failed, the starter (or, in webhook mode, the caller) must tell people.
     if (!status.consentPosted) {
       await this.email(consentMissingMail({ title: this.manifest.meet.title, code: this.code }));
-      emitWebhook(this.manifest, "recording.notice_failed");
+      emitWebhook(this.manifest, { type: "recording.notice_failed" });
     }
   }
 
@@ -253,7 +253,7 @@ export class MeetSession {
       m.error = `nothing was recorded (${end ? `${end.reason}${end.detail ? `: ${end.detail}` : ""}` : "the recorder lost this recording"})`;
       await this.save();
       await this.email(notRecordedMail({ title: m.meet.title, code: this.code, end, api: !!m.meet.api }));
-      emitWebhook(m, "recording.failed");
+      emitWebhook(m, { type: "recording.failed" });
       log.warn(`Google Meet recording ${m.id} ended without audio: ${m.error}`);
       return;
     }
@@ -275,7 +275,7 @@ export class MeetSession {
     m.status = "processing";
     await this.save();
     log.info(`Google Meet recording ${m.id} ended: ${m.endReason}`);
-    emitWebhook(m, "recording.ended");
+    emitWebhook(m, { type: "recording.ended" });
     this.onFinished(m);
   }
 
