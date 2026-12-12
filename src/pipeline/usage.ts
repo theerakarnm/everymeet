@@ -1,5 +1,5 @@
 import { SAMPLE_RATE } from "../config.js";
-import type { Utterance } from "../storage/manifest.js";
+import type { Participant, Utterance } from "../storage/manifest.js";
 
 /** Model spend of one processing run; a null cost or token count means at least one counted call reported none. */
 export interface ProcessingUsage {
@@ -13,7 +13,7 @@ export interface UsageCounters extends ProcessingUsage {
   speechSeconds?: number;
   /** Wall time from the start request until the recorder reported the end. */
   recorderSeconds?: number;
-  /** Most people in the call at once besides the recorder bot, as the recorder reported it. */
+  /** Google Meet: most people in the call at once besides the recorder bot, as the recorder reported it. Discord: distinct people recorded. */
   participants?: number;
   storageBytes?: number;
 }
@@ -80,6 +80,10 @@ export function speechSecondsOf(utterances: readonly Utterance[]): number {
   }
   return samples / SAMPLE_RATE;
 }
+
+/** Distinct people recorded in a Discord recording: everyone with captured audio (the bot skips other bots). */
+export const recordedPeople = (participants: Readonly<Record<string, Participant>>): number =>
+  Object.values(participants).filter((p) => p.utterances.length > 0 || p.segments.length > 0).length;
 
 export interface StoredObject {
   key: string;

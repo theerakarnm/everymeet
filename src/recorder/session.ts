@@ -25,7 +25,7 @@ import { optionsOf } from "../api/options.js";
 import { forgetOwnerIndex, writeOwnerIndex } from "../api/owner-index.js";
 import { config, SAMPLE_RATE, SEGMENT_SAMPLES } from "../config.js";
 import type { RecordingState } from "../meet/protocol.js";
-import { emptyProcessingUsage, type UsageCounters } from "../pipeline/usage.js";
+import { emptyProcessingUsage, recordedPeople, type UsageCounters } from "../pipeline/usage.js";
 import { meetingDir, saveEverywhere, saveLocal, type ApiOwner, type DiscordManifest, type EndCode, type Manifest } from "../storage/manifest.js";
 import { logger } from "../util/log.js";
 import { TrackWriter, segmentPath } from "./track-writer.js";
@@ -432,6 +432,7 @@ export class MeetingSession {
     m.endCode = code;
     const usage: UsageCounters = (m.usage ??= emptyProcessingUsage());
     usage.recordedSeconds = endSample / SAMPLE_RATE;
+    usage.participants = recordedPeople(m.participants);
     usage.recorderSeconds = Math.round((Date.now() - (m.requestedAt ?? m.startedAt)) / 1000);
 
     // Close every open segment; the last one is cut to the meeting length.

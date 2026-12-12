@@ -200,6 +200,7 @@ test("after a crash mid-meeting, the recording is closed at the last heartbeat, 
   assert.equal(saved.recovered, true);
   assert.equal(saved.endedAt, m.heartbeatAt);
   assert.equal(saved.endCode, "recorder_lost");
+  assert.equal(saved.usage.participants, 2, "the people recorded before the crash");
   assert.deepEqual(hooksFor(m.id).map((h) => h.type).sort(), ["minutes.ready", "recording.ended"]);
   const lines = r2Text(keys.transcript(m.id))!.split("\n").filter((l) => l.startsWith("["));
   assert.deepEqual(
