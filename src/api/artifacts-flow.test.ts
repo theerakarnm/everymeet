@@ -175,6 +175,26 @@ test("a missing transcript.json gives transcript null quietly; a corrupt one giv
   }
 });
 
+test("serving the artifacts and deleting the recording never write an audio link to the logs", async () => {
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: NOW });
+  const methods = ["log", "info", "warn", "error"] as const;
+  const spies = methods.map((name) => mock.method(console, name, () => {}));
+  try {
+    const id = await record("team-logs");
+    const { audio } = await (await api(`/recordings/${id}/artifacts`)).json();
+    assert.equal((await remove(id)).status, 204);
+    const link = new URL(audio[0].url);
+    const logged = spies.flatMap((s) => s.mock.calls.map((c) => c.arguments.map(String).join(" ")));
+    assert.ok(logged.length > 0, "the spies saw the logs");
+    for (const line of logged) {
+      assert.ok(!line.includes("X-Amz") && !line.includes(`${link.host}${link.pathname}`), line);
+    }
+  } finally {
+    for (const s of spies) s.mock.restore();
+    mock.timers.reset();
+  }
+});
+
 test("deleting a finished recording removes its files and owner list entry, keeps the /usage totals, and tells the webhook only its id", async () => {
   mock.timers.enable({ apis: ["setInterval", "Date"], now: NOW });
   try {
