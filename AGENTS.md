@@ -5,19 +5,18 @@ Guidance for AI agents working in this repository.
 ## Project overview
 
 Meeting Minutes Bot is a Discord bot that records a voice channel with one audio track per speaker, uploads the audio to Cloudflare R2, transcribes it through OpenRouter, writes Thai meeting minutes, and posts them to a `#meeting-of-minutes` channel.
-It also serves a PIN-protected playback page (Hono) where participants listen to the mixed and per-speaker audio and read the transcript and full summary.
+It serves no web pages: one Hono server answers `/healthz` and the HTTP API under `/api/v1`, and every other path is 404.
 
 Recording flow: `/record` joins the voice channel and writes one 24 kHz mono PCM track per speaker.
 Every 5 minutes a finished segment is uploaded to R2 as FLAC, so a crash loses at most 5 minutes.
-`/end` (or an auto-end rule: 2 h "Continue recording?" prompt, or empty channel for 3 min) stops recording, skips silence, packs each speaker's speech into transcription requests of up to ~2 minutes, interleaves the transcripts by time, generates full and short Thai summaries, and posts the result with a 6-digit PIN.
+`/end` (or an auto-end rule: 2 h "Continue recording?" prompt, or empty channel for 3 min) stops recording, skips silence, packs each speaker's speech into transcription requests of up to ~2 minutes, interleaves the transcripts by time, generates full and short Thai summaries, and posts them with the full summary and transcript attached.
 If the bot dies mid-meeting, `recoverUnfinished()` closes the meeting at the last heartbeat on restart and processes what it has.
 
-Google Meet calls are recorded without Discord: anyone on `ALLOWED_EMAILS` starts one on the `/meet` web page (magic-link login, no accounts).
-A calendar invitation starts one too: invite the bot Google account (`MEET_BOT_EMAIL`) to an event with a Meet link; `src/calendar/` reads the bot's secret iCal feed (`CALENDAR_ICAL_URL`) every minute and starts each due occurrence at most once when its organizer is on `ALLOWED_EMAILS`.
-The recorder runs on Cloudflare Containers (`meet/`), uploads 5-minute FLAC segments to R2 through its Durable Object, and the bot polls it and feeds the same pipeline with one mixed pseudo-participant `meet`; the minutes and failure notices go out by email (Resend REST API, one email per recipient).
-Meet recording is optional and stays off unless `MEET_RECORDER_URL` and `MEET_RECORDER_TOKEN` are both set.
-The repo is the open-source engine only; accounts, billing, quotas, and customer-facing pages belong to a separate hosted service that calls the engine's HTTP API.
-That API under `/api/v1` (off unless `API_KEYS` is set) starts, reads, stops, and lists Meet recordings for an opaque `ownerId` and issues playback PINs; it reports through Standard Webhooks signed events from a durable outbox (`docs/api.md`).
+Google Meet calls are recorded without Discord, and only an API client starts one (`POST /api/v1/recordings`).
+The recorder runs on Cloudflare Containers (`meet/`), uploads 5-minute FLAC segments to R2 through its Durable Object, and the bot polls it and feeds the same pipeline with one mixed pseudo-participant `meet`.
+Meet recording is optional and stays off unless `MEET_RECORDER_URL` and `MEET_RECORDER_TOKEN` are set; it needs `API_KEYS`.
+The repo is the open-source engine only; accounts, billing, quotas, customer-facing pages, and email belong to a separate hosted service that calls the engine's HTTP API.
+That API under `/api/v1` (off unless `API_KEYS` is set) starts, reads, stops, lists, and deletes Meet recordings for an opaque `ownerId`, serves their artifacts and usage, and offers the source (`GET /api/v1/source`, no key); it reports only through Standard Webhooks signed events from a durable outbox (`docs/api.md`), and a caller without a webhook URL polls.
 
 ## Hard constraint: Node 22, not Bun
 
@@ -48,19 +47,17 @@ cd meet && npm run meet:login   # one-time bot Google account sign-in (podman)
 
 | Path | Responsibility |
 | --- | --- |
-| `src/index.ts` | Entry point: Discord client, web server, signal handling, recovery on boot |
+| `src/index.ts` | Entry point: Discord client, HTTP server, signal handling, recovery on boot |
 | `src/config.ts` | Zod env schema (fails fast at boot) plus shared constants (24 kHz sample rate, 5-min segments) |
 | `src/recorder/` | Voice session lifecycle, per-speaker PCM track writer, 5-min FLAC segment uploader |
 | `src/pipeline/` | Meeting processing: `plan.ts` (pure planning math), `assemble`, `transcribe`, `summarize`, `publish`, `run` (orchestrator), `openrouter` (API client) |
 | `src/storage/` | `manifest.json` state model, the R2 client, and which stored files are artifacts (artifacts.ts) |
 | `src/storage/keys.ts` | R2 key builders, import-free so the Worker can bundle them |
-| `src/meet/` | Google Meet side of the bot: MeetSession (poll, email notices, manifest, activeMeets), recorder client, VAD, link parsing, shared protocol.ts |
-| `src/web/` | Hono playback server, PIN flow, signed cookies, `/meet` magic-link login for `ALLOWED_EMAILS` and the recorder page (meet-routes.ts), Thai HTML templates |
-| `src/calendar/` | Calendar trigger: iCal feed reader (feed.ts, occurrences, Meet link, organizer, recipients), poller (poller.ts, every minute, organizers on `ALLOWED_EMAILS` only), occurrences already acted on (handled.ts, `DATA_DIR/calendar-handled.json`) |
+| `src/meet/` | Google Meet side of the bot: MeetSession (poll, webhook notices, manifest, activeMeets), recorder client, VAD, link parsing, shared protocol.ts |
+| `src/web/` | The Hono HTTP server (server.ts: security headers, `/healthz`, mounts `/api/v1`), client IP behind the proxy, rate limiter |
 | `src/api/` | HTTP API under /api/v1: API keys (clients.ts), routes, Standard Webhooks signatures, durable webhook outbox (outbox.ts, the only webhook I/O is webhook-send.ts), event and Recording view (events.ts), recording delete with its usage tombstone (delete.ts) |
-| `src/email/` | Resend client (send.ts, the only email I/O) and Thai email builders (messages.ts) |
-| `src/util/` | ffmpeg wrappers, concurrency limiter, logger, PIN/crypto helpers, time formatting, wav |
-| `src/test/setup.ts` | Shared test setup: fake env, in-memory R2, scripted OpenRouter fetch, fake email sender (mockEmail, sentEmails), fake webhook sender (mockWebhooks, sentWebhooks), fake meet recorder |
+| `src/util/` | ffmpeg wrappers, concurrency limiter, logger, meeting ids (pin.ts), time formatting, wav |
+| `src/test/setup.ts` | Shared test setup: fake env, in-memory R2, scripted OpenRouter fetch, fake webhook sender (mockWebhooks, sentWebhooks), fake meet recorder |
 | `docs/api.md` | The API contract; keep it in step with src/api/ |
 | `diag-commands.mts` | Debug script to inspect slash command registration against the Discord API |
 | `meet/` | Separate npm package: Cloudflare Worker + Durable Object (worker/) and the Playwright container runner (bot/) |
@@ -75,42 +72,36 @@ cd meet && npm run meet:login   # one-time bot Google account sign-in (podman)
 - All environment access goes through `src/config.ts`; add new variables to the zod schema and to `.env.example` in the same change.
 - Log through the `logger(scope)` helper, not bare `console.log`.
 - Keep pure logic (timeline math, chunk packing, formatting) in I/O-free modules like `pipeline/plan.ts` so it stays unit-testable.
-- User-facing strings on the playback page are Thai; keep that consistent and do not switch times to UTC (`util/time.ts` formats Bangkok time on purpose).
+- User-facing strings in Discord posts and the minutes are Thai; keep that consistent and do not switch times to UTC (`util/time.ts` formats Bangkok time on purpose).
 
 ## Testing instructions
 
 - Tests use the built-in `node:test` runner with `node:assert/strict`; test files sit next to the code as `*.test.ts`.
 - Nothing in the tests talks to real Discord, Cloudflare, or OpenRouter.
-- `src/test/setup.ts` provides fake env, an in-memory R2 bucket (`mockR2()`, `r2`, `r2Text`), a scripted OpenRouter (`mockOpenRouter()`, `chatReply`), a fake email sender (`mockEmail()`, `sentEmails`), a fake webhook sender (`mockWebhooks()`, `sentWebhooks`), and a scripted meet-recorder Worker (`fakeMeetRecorder()`).
+- `src/test/setup.ts` provides fake env, an in-memory R2 bucket (`mockR2()`, `r2`, `r2Text`), a scripted OpenRouter (`mockOpenRouter()`, `chatReply`), a fake webhook sender (`mockWebhooks()`, `sentWebhooks`), and a scripted meet-recorder Worker (`fakeMeetRecorder()`).
 - Mocking uses `mock.module` from `node:test`, which requires the `--experimental-test-module-mocks` flag already present in the `test` script.
 - Call `mockR2()` before dynamically importing (`await import(...)`) any module under test that binds R2 functions at load time; see `pipeline/run.test.ts` for the pattern.
-- Call `mockEmail()` before dynamically importing any module that sends email; no test may send real email.
+- Call `mockWebhooks()` before dynamically importing any module that delivers webhooks; no test may post a real webhook.
 - `pipeline/run.test.ts` is the end-to-end suite: generated tone audio through real ffmpeg, everything else faked.
 - New pure helpers get plain unit tests in the `pipeline.test.ts` style; do not mock what can be real.
 
 ## Security considerations
 
-- The R2 bucket stays private; playback streams only through short-lived presigned URLs.
-- PINs are never stored in plaintext: the manifest holds a scrypt hash plus salt, and comparison uses `timingSafeEqual` (`util/pin.ts`).
-- 5 wrong PIN tries per IP per meeting locks that meeting for 15 minutes.
-- Playback access is an HMAC-SHA256 signed cookie, 12 h TTL, bound to one meeting id.
-- `SESSION_SECRET` must be a long random string (`openssl rand -base64 48`); minimum 32 chars is enforced by the config schema.
-- Keep the security headers and `Cache-Control: no-store` applied to every page response in `web/server.ts`.
+- The R2 bucket stays private; audio leaves it only through short-lived presigned URLs from `GET /api/v1/recordings/{id}/artifacts`, which are never logged or put in a webhook.
+- Keep the security headers and `Cache-Control: no-store` applied to every response in `web/server.ts`.
+- Manifests of older builds still hold a PIN hash, starter and recipient addresses: build every API answer and webhook body field by field (`api/events.ts`), never by spreading a manifest.
 - The container publishes the web port on `127.0.0.1` only; Nginx terminates HTTPS, and `TRUST_PROXY=true` is set only behind that trusted proxy.
 - Meeting ids are 12 random bytes (base64url); validate them against `SESSION_ID_RE` before use.
 - Never commit `.env`, never log tokens or secrets.
 - Consent / PDPA: a Discord `/record` recording is announced in the command channel and the voice channel chat; keep that behavior in any change.
 - Recommend an R2 lifecycle rule deleting `meetings/*/segments/` and `meetings/*/debug/` after ~30 days; segments are only crash backups, and Meet failure screenshots in `debug/` can show people.
 - The bot-account session file (`MEET_AUTH_STATE_FILE`) is a full Google login credential: never commit it, never log it, never write it to R2, Durable Object storage, or the manifest.
-- A Google Meet recording needs only the notice in the Meet chat (Thai/English), not a Discord announcement; if the notice fails, the starter is emailed to tell the participants. Keep both. For an API recording in webhook mode the fallback is the `recording.notice_failed` webhook, and the API caller must tell the participants; keep it too.
-- Only `ALLOWED_EMAILS` can use `/meet` and only allowed organizers trigger calendar recordings; keep `MAX_MEET_RECORDINGS` (2) and the one-per-Meet-code rule for every trigger.
-- Login links are 32 random bytes, single use, 15 minutes, kept in memory, and using one voids the other links of that address; `/meet/login` answers the same for allowed and other addresses (no user enumeration) and is rate limited per IP and per email, and all login emails at `MEET_LOGIN_MAIL_DAILY_CAP` (300) per day; over a cap the answer stays the same and no link is sent.
+- A Google Meet recording needs only the notice in the Meet chat (Thai/English), not a Discord announcement; if the notice fails, the `recording.notice_failed` webhook is the only fallback and the API caller must tell the participants. Keep both.
+- Keep `MAX_MEET_RECORDINGS` (2) and the one-per-Meet-code rule.
 - Every real address lives only in `.env`; the repo is public, so code, tests, and docs use placeholders.
-- The `/meet` cookie is HMAC-signed over `user:<email>` with `SESSION_SECRET`, `HttpOnly`, `SameSite=Lax`, 12 h; `hono/csrf` on `/meet/*` (logout included) refuses form posts from other sites. Keep both.
-- `CALENDAR_ICAL_URL` and `RESEND_API_KEY` are secrets: never log them or put them in error messages.
 - API keys (`API_KEYS`) and `WEBHOOK_SECRET` are secrets: never log them; API keys are compared in constant time and a client sees only its own recordings.
-- Webhooks never carry the PIN, the transcript, the full summary, audio links, or recipients; PINs come only from `POST /api/v1/recordings/{id}/pin`, stored as a hash.
-- Resend keeps the sent emails, including the minutes PIN and the login links: limit who has access to the Resend team, and keep open and click tracking off for the sending domain (click tracking would rewrite the login and playback links through Resend).
+- Webhooks never carry the transcript, the full summary, audio links, or what older manifests hold (PIN hash, addresses).
+- Boot warns once for each removed setting still set (`REMOVED` in `config.ts`), naming it and never its value.
 
 ## Deployment steps
 
@@ -130,15 +121,13 @@ cd meet && npm run meet:login   # one-time bot Google account sign-in (podman)
 - Every fallback model pair (transcribe, summary) should keep working; do not remove the fallback path.
 - Meet DOM texts and selectors live only in `meet/bot/meet-page.ts`; when joins or end detection break after a Meet UI change, start from `failure.png` in R2 and the `wrangler tail` events.
 - `src/meet/protocol.ts` and `src/storage/keys.ts` are bundled into the Worker and the container: keep them free of imports.
-- A stop on the web page returns at once, but the minutes arrive only after the recorder reports the end (up to about a minute later).
+- A stop over the API returns at once, but the minutes arrive only after the recorder reports the end (up to about a minute later).
 - Discord: one recording per server at a time; do not remove that invariant without redesigning storage keys.
 - Google Meet: one recording per Meet code, at most 2 Meet recordings in total (`MAX_MEET_RECORDINGS`, the Worker's `max_instances`); a start right after a recording ended can still fail for up to 30 s while the old container shuts down.
 - A recording covers whatever happens in its Meet room until it ends.
-- Calendar: the occurrences already acted on are kept in `DATA_DIR/calendar-handled.json`; deleting it can start an occurrence again while it is still within 15 minutes of its start.
-- Calendar: trust rests on the iCal `ORGANIZER` alone, and the feed delay for new invitations and whether a stranger's invite can claim an allowed organizer are not yet probed; see `### Check the calendar feed once` in README.md.
 
 ## Commits and pull requests
 
 - Use Conventional Commits with short imperative lowercase subjects under 50 characters, for example `fix(recorder): drop on late speaker join`.
-- Keep commits scoped to one subsystem (recorder, pipeline, web, storage) where practical.
+- Keep commits scoped to one subsystem (recorder, pipeline, api, web, storage) where practical.
 - Commits from outside contributors carry a DCO sign-off (`git commit -s`); maintainers check it before merging.

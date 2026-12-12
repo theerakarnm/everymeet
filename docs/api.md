@@ -1,20 +1,21 @@
 # everymeet engine HTTP API (v1)
 
 The HTTP API lets another program record Google Meet calls with this engine and get the minutes back.
-Its base path is `/api/v1` on `PUBLIC_BASE_URL`, for example `https://meet.example.com/api/v1`.
+Its base path is `/api/v1` on the engine's public HTTPS origin, for example `https://meet.example.com/api/v1`.
 Requests and responses are JSON, and every message in them is English.
 Times are ISO 8601 in UTC, for example `2026-11-21T03:00:00.000Z`.
-The API exists only when `API_KEYS` is set; without it every `/api/v1` path answers like any unknown page.
+The API exists only when `API_KEYS` is set; without it every `/api/v1` path answers 404 like any unknown path.
 It serves Google Meet recordings only: Discord `/record` has no API.
+Next to `/api/v1` the engine serves only `/healthz`; it has no web pages.
 
 ## Authentication
 
-Every request sends `Authorization: Bearer <key>`.
+Every request except `GET /source` sends `Authorization: Bearer <key>`.
 `API_KEYS` lists the keys as `name:key` pairs, comma separated, for example `service:<key-1>,ops:<key-2>`.
 A name is 1 to 32 of `a-z`, `0-9`, and `-`; a key is at least 32 of `A-Z a-z 0-9 _ -`, and each key may appear only once.
 To rotate a key without downtime, list the same name twice with the old and the new key, move the caller to the new key, then remove the old one.
 The name is the client, and the client is the tenant boundary: a client sees and stops only the recordings it started.
-A recording of another client, a Discord recording, or a recording started on the `/meet` page or by the calendar answers 404 `not_found`, never 403.
+A recording of another client, a Discord recording, or a recording that an older build started on its `/meet` page or from a calendar invitation answers 404 `not_found`, never 403.
 A missing or unknown key answers 401 `unauthorized` with a `WWW-Authenticate: Bearer realm="everymeet"` header.
 After 30 requests without a valid key from one IP address in a minute, the next ones answer 429 `rate_limited` with `Retry-After: 60`.
 
@@ -40,16 +41,14 @@ Programs act on `code`; `message` is for people and may change.
 | `invalid_request` | 400 | The body or a query parameter does not match this document; the message names the fields. |
 | `invalid_meet_url` | 400 | `meetUrl` is not a Google Meet link. |
 | `webhook_url_not_allowed` | 400 | `webhookUrl` is not https (http only on localhost) or not on an allowed origin. |
-| `webhook_url_required` | 400 | Delivery mode `webhook` without `webhookUrl` and without a configured `WEBHOOK_URL`. |
 | `unauthorized` | 401 | The API key is missing or unknown. |
 | `not_found` | 404 | No such recording for this API key, or no such endpoint. |
 | `already_recording` | 409 | This Meet call is already being recorded; `error.recordingId` is set only for the client that runs it. |
 | `not_recording` | 409 | Stop was asked for a recording that has already ended. |
-| `not_ready` | 409 | A PIN or the artifacts were asked before the minutes are ready. |
+| `not_ready` | 409 | The artifacts were asked before the minutes are ready. |
 | `recording_active` | 409 | Delete was asked for a recording that is still running or processing. |
 | `body_too_large` | 413 | The request body is larger than 16 KB. |
 | `window_too_large` | 422 | `GET /usage` found more than 5000 recordings of the owner in or near the window; ask for a shorter window. |
-| `email_not_configured` | 422 | Delivery mode `email`, but this engine has no email sender (`RESEND_API_KEY`, `EMAIL_FROM`). |
 | `rate_limited` | 429 | Too many requests; see `Retry-After`. |
 | `internal_error` | 500 | Something went wrong in the engine; try again. |
 | `busy` | 503 | The engine already runs its maximum of Google Meet recordings; `Retry-After: 60`. |
@@ -74,13 +73,11 @@ Fields without a value are left out.
 | `stopping` | boolean | True once someone asked the recorder to stop and it has not reported the end yet. |
 | `meetCode` | string | The Meet code, for example `abc-defg-hij`. |
 | `title` | string | The title given at the start, or `Google Meet <code>`. |
-| `delivery` | string | `email` or `webhook`; see Delivery modes. |
 | `startedAt` | string | When the start was asked; once audio capture began, when capture started. |
 | `endedAt` | string | When the recording ended. |
 | `endCode` | string | Why it ended, for programs; see below. |
 | `endReason` | string | Why it ended, as Thai text for people. |
 | `durationSeconds` | number | Length of the recorded audio, once it ended with audio. |
-| `playbackUrl` | string | The PIN-protected playback page, once `state` is `done`. |
 | `summaryShort` | string | The short Thai summary in Markdown, in `GET /recordings/{id}` and `minutes.ready` once `done`. |
 | `error` | string | What went wrong, once `state` is `failed`. |
 | `usage` | object or null | What the recording used; see The usage object. Always present; `null` on recordings made before usage was metered. |
@@ -91,10 +88,11 @@ Fields without a value are left out.
 A recording can go to `failed` from any state, for example when the bot was never let in.
 
 `endCode` is one of `stopped`, `alone`, `removed`, `meeting_ended`, `max_duration`, `not_admitted`, `denied`, `auth_expired`, `join_failed`, `container_lost`, `crashed` (the recorder's end reasons in `src/meet/protocol.ts`), or `recorder_lost` when the engine lost track of the recorder.
-`stopped` covers a stop over the API and on the `/meet` page.
-`endReason` is free Thai text for people; for an email-mode recording stopped on the `/meet` page it names the address that pressed stop.
+`stopped` covers a stop over the API.
+`endReason` is free Thai text for people.
 
-A Recording never includes the PIN, the transcript, the full summary, links to the audio, or the recipient addresses.
+A Recording never includes the transcript, the full summary, or links to the audio.
+Recordings of older builds also stored a PIN hash and email addresses; no answer and no webhook returns them.
 The transcript, the full summary, and audio links come only from `GET /recordings/{id}/artifacts`.
 
 ## The usage object
@@ -140,11 +138,10 @@ Starts a recording: the bot joins the Meet call and records it until it ends or 
 | `title` | no | 1 to 200 characters; default `Google Meet <code>`. |
 | `ownerId` | yes | Who the recording belongs to in the calling program: 1 to 128 of `A-Z a-z 0-9 . _ -`, starting with a letter or digit. |
 | `metadata` | no | Up to 20 string pairs, keys up to 40 and values up to 500 characters; returned unchanged in every Recording. Do not put personal data in it. |
-| `delivery` | yes | `{ "mode": "email", "starter": "<email>", "recipients": ["<email>"] }` or `{ "mode": "webhook" }`; see Delivery modes. |
 | `webhookUrl` | no | Where this recording's webhooks go. |
 
-`recipients` holds up to 50 addresses; the starter always gets the minutes too.
 Without `webhookUrl` the webhooks go to `WEBHOOK_URL`, if set.
+When neither is there the start still succeeds, no webhook is sent, and the caller polls `GET /recordings/{id}`; it then never learns of a failed Meet chat notice (see `recording.notice_failed`).
 A `webhookUrl` must be https (plain http only on `localhost`, `127.0.0.1`, or `[::1]`) and its origin must be the origin of `WEBHOOK_URL` or one listed in `WEBHOOK_ALLOWED_ORIGINS`.
 Unknown fields are refused with `invalid_request`.
 
@@ -159,8 +156,7 @@ Content-Type: application/json
   "meetUrl": "https://meet.google.com/abc-defg-hij",
   "title": "Weekly sync",
   "ownerId": "team-1",
-  "metadata": { "plan": "pro" },
-  "delivery": { "mode": "email", "starter": "ann@example.com", "recipients": ["bob@example.com"] }
+  "metadata": { "plan": "pro" }
 }
 ```
 
@@ -176,13 +172,11 @@ Response `201 Created` with `Location: /api/v1/recordings/q3Vx8mZ0aB1cD2eF`:
   "stopping": false,
   "meetCode": "abc-defg-hij",
   "title": "Weekly sync",
-  "delivery": "email",
   "startedAt": "2026-11-21T03:00:00.000Z"
 }
 ```
 
 The engine records one call per Meet code and at most 2 calls at once.
-Both limits count every recording, including those started on the `/meet` page and by the calendar.
 A second start for the same code answers 409 `already_recording`; a start over the limit answers 503 `busy`.
 
 ## GET /recordings/{id}
@@ -240,12 +234,11 @@ Deletes a recording whose `state` is `done` or `failed` and answers `204 No Cont
 A recording that is still running or processing answers 409 `recording_active`; stop it and wait for `minutes.ready` or `recording.failed`.
 The engine deletes every stored file of the recording: audio, transcript, summaries, its state file, and its entry in the owner's list.
 After that the recording answers 404 `not_found` everywhere, and a second delete answers 404 too.
-The PIN-protected playback page stops working.
 Then the engine sends the `recording.deleted` webhook.
 
 A deleted recording stays in the `GET /usage` totals, so a bill for a past period does not change.
 For that the engine keeps one small record per deleted recording: its id, its final `state`, its `endedAt`, and its usage object (times, stored bytes as they were before the delete, calls, tokens, and costs).
-It keeps no title, Meet code, metadata, delivery mode, or address.
+It keeps no title, Meet code, metadata, or address.
 A recording without `endedAt` never counted in `/usage`, so nothing is kept for it.
 
 If a delete fails halfway, it answers 500 `internal_error` and the recording is still there; send the delete again.
@@ -310,13 +303,10 @@ Response `200`:
 | `unknownCostCount` | Recordings whose total cost is not known; they are not in `knownCostUsd`. |
 | `transcriptionCostUsd`, `summaryCostUsd` | Sums of `transcription.costUsd` and `summary.costUsd` where known. |
 
-## POST /recordings/{id}/pin
+## GET /source
 
-Makes a new PIN for the playback page and answers `200 { "pin": "123456", "playbackUrl": "https://meet.example.com/m/<id>" }`.
-It works only once `state` is `done`; before that it answers 409 `not_ready`.
-The engine stores only a hash of the PIN, so the PIN is shown only in this answer.
-Every call makes a new PIN and voids the previous one, including the PIN emailed in email mode.
-Store the PIN, or call once per delivery.
+Answers `200` without an API key: `{ "license": "AGPL-3.0-only", "sourceCodeUrl": "<SOURCE_CODE_URL>" }`.
+This is the engine's offer of its source under section 13 of the AGPL; an operator who changes the code points `SOURCE_CODE_URL` at that changed source.
 
 ## Webhooks
 
@@ -397,13 +387,16 @@ Events go out within about 15 seconds.
 Delivery is at least once and unordered: dedupe deliveries by `webhook-id`, and trust `data.state` over the order of arrival.
 When processing is retried after an engine restart, `minutes.ready` can arrive again with a new `webhook-id`, so dedupe side effects such as customer emails on `data.id` plus `type`.
 
-## Delivery modes
+## Changes in this version
 
-- `email`: the engine emails the starter and the recipients as for a start on the `/meet` page: the minutes with the playback link and PIN, and the problems (the bot was not let in, the notice failed, the recorder failed) to the starter.
-  It also sends webhooks when a webhook URL resolved.
-- `webhook`: the engine sends no email at all; the calling program tells its users.
+These breaking changes came with the removal of the engine's web pages and email; v1 had no outside users yet.
 
-Recordings started on the `/meet` page or by the calendar never send webhooks.
+- `POST /recordings` no longer takes `delivery`; a body that still sends it answers 400 `invalid_request`.
+  Webhooks are the only way the engine reports, and the calling program sends its own email.
+- The Recording no longer has `delivery` or `playbackUrl`.
+- `POST /recordings/{id}/pin` and the playback page are gone and answer 404.
+- The error codes `webhook_url_required` and `email_not_configured` are gone: a start without a webhook URL is allowed.
+- `GET /source` is new.
 
 ## Using the API from another program
 
