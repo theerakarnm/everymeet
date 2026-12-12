@@ -5,6 +5,7 @@ import { fakeMeetRecorder, mockR2, r2 } from "../test/setup.js";
 mockR2();
 const worker = fakeMeetRecorder();
 process.env.TRUST_PROXY = "true";
+process.env.SOURCE_CODE_URL = "https://code.example.com/everymeet-fork";
 const { createApp } = await import("../web/server.js");
 const { MeetSession, activeMeets } = await import("../meet/session.js");
 const { keys } = await import("../storage/keys.js");
@@ -38,6 +39,14 @@ test("without a valid API key the API answers 401 in JSON, and many bad keys fro
   const limited = await api("/recordings?ownerId=team-1", { auth: "Bearer nope", ip: "10.9.1.1" });
   assert.equal(limited.status, 429);
   assert.equal(limited.headers.get("retry-after"), "60");
+});
+
+test("GET /source answers without an API key with the license and SOURCE_CODE_URL, while other routes still need a key", async () => {
+  const res = await app.request("/api/v1/source");
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { license: "AGPL-3.0-only", sourceCodeUrl: "https://code.example.com/everymeet-fork" });
+  assert.equal(res.headers.get("x-content-type-options"), "nosniff", "under the security headers");
+  assert.equal((await api("/recordings?ownerId=team-1", { auth: "", ip: "10.9.2.1" })).status, 401);
 });
 
 test("a client starts a recording, reads it, and stops it; another client can neither see nor stop it", async () => {
