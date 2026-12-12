@@ -4,4 +4,5 @@
 !package-lock.json
 !dist/runner.mjs
 !dist/login.mjs
+!dist/service.mjs
 !entrypoint.sh

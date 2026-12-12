@@ -16,5 +16,42 @@ services:
     # Give /end-on-shutdown time to flush the last segment to R2.
     stop_grace_period: 60s
 
+  # Self-hosted Google Meet recorder (RECORDER_BACKEND=docker): docker compose --profile meet up -d
+  meet-recorder:
+    profiles: [meet]
+    build:
+      context: ./meet
+      dockerfile: Dockerfile.service
+    restart: unless-stopped
+    # Same MEET_RECORDER_TOKEN, STORAGE_* and MAX_CONCURRENT_RECORDINGS as the engine.
+    env_file: .env
+    environment:
+      STATE_DIR: /state
+      RUNNER_IMAGE: everymeet-meet-runner:local
+      RUNNER_NETWORK: meet-runners
+      CALLBACK_ORIGIN: http://meet-recorder:8789
+    volumes:
+      # Root on the host: it starts the runner containers (README, "Self-hosted Meet recorder").
+      - /var/run/docker.sock:/var/run/docker.sock
+      - meet-recorder-state:/state
+    # SELinux hosts (Fedora, RHEL, Podman machines) refuse a container the host socket otherwise; elsewhere a no-op.
+    security_opt: [label=disable]
+    # No ports: the engine reaches it on the default network, the runners on meet-runners.
+    networks: [default, meet-runners]
+
+  # Build only: the recorder starts one container of this image per recording on the meet-runners network.
+  meet-runner:
+    profiles: [meet]
+    build: ./meet
+    image: everymeet-meet-runner:local
+    scale: 0
+
+networks:
+  default: {}
+  # Runners reach the internet and the recorder's callback port, never the engine.
+  meet-runners:
+    name: meet-runners
+
 volumes:
   meeting-data:
+  meet-recorder-state:

@@ -1,0 +1,10 @@
+# The self-hosted Meet recorder service (meet/docker). It starts one runner container (meet/Dockerfile) per recording.
+# Build the bundle first: npm ci && npm run build:service (it reaches into ../src, outside this build context).
+FROM node:22-slim
+WORKDIR /app
+ENV NODE_ENV=production STATE_DIR=/state
+COPY dist/service.mjs ./dist/
+RUN mkdir -p /state
+# Root: the Docker socket it drives is root-owned on the host, and access to it is root on the host anyway (README).
+EXPOSE 8788 8789
+CMD ["node", "dist/service.mjs"]
