@@ -5,7 +5,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dataDir, fakeMeetRecorder, flush, mockEmail, mockOpenRouter, mockR2, mockWebhooks, r2, sentWebhooks } from "../test/setup.js";
 
-mockR2();
+let deleteFails: (key: string) => boolean = () => false;
+mockR2({ failDeletes: (key) => deleteFails(key) });
 mockEmail();
 mockWebhooks();
 const worker = fakeMeetRecorder();
@@ -26,11 +27,14 @@ const { processMeeting } = await import("../pipeline/run.js");
 const { deliverDue } = await import("./outbox.js");
 const { keys } = await import("../storage/keys.js");
 const { SAMPLE_RATE } = await import("../config.js");
+const { newSessionId } = await import("../util/pin.js");
+const { saveEverywhere } = await import("../storage/manifest.js");
 
 const NOW = Date.UTC(2026, 10, 21, 3, 0, 0);
 let processing: Promise<void> | undefined;
 const app = createApp({ startMeet: (meet) => MeetSession.start(meet, (m) => { processing = processMeeting({} as any, m); }) });
 const SERVICE = `Bearer ${"k".repeat(40)}`;
+const OPS = `Bearer ${"o".repeat(40)}`;
 const api = (path: string, init: { method?: string; auth?: string } = {}) =>
   app.request(`/api/v1${path}`, { method: init.method ?? "GET", headers: { authorization: init.auth ?? SERVICE, "x-forwarded-for": "10.8.0.2" } });
 
@@ -78,6 +82,10 @@ async function webhooksOf(id: string): Promise<Record<string, string>> {
 }
 
 const size = (key: string) => r2.get(key)!.length;
+const usageOf = async (ownerId: string, auth = SERVICE) =>
+  (await api(`/usage?ownerId=${ownerId}&from=2026-11-21T02:00:00Z&to=2026-11-21T04:00:00Z`, { auth })).json();
+const keysUnder = (prefix: string) => [...r2.keys()].filter((k) => k.startsWith(prefix)).sort();
+const remove = (id: string, auth = SERVICE) => api(`/recordings/${id}`, { method: "DELETE", auth });
 
 test("minutes.ready lists the recording's files with type and size, and carries no link, PIN or transcript", async () => {
   mock.timers.enable({ apis: ["setInterval", "Date"], now: NOW });
@@ -131,8 +139,129 @@ test("artifacts are not ready before the minutes, then give the summaries, the t
 
     r2.delete(keys.transcriptJson(id));
     assert.equal((await (await api(`/recordings/${id}/artifacts`)).json()).transcript, null, "a recording from before transcript.json");
-    assert.equal((await api(`/recordings/${id}/artifacts`, { auth: `Bearer ${"o".repeat(40)}` })).status, 404, "another client's recording");
+    assert.equal((await api(`/recordings/${id}/artifacts`, { auth: OPS })).status, 404, "another client's recording");
     assert.equal((await api("/recordings/not-an-id/artifacts")).status, 404);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("deleting a finished recording removes its files and owner list entry, keeps the /usage totals, and tells the webhook only its id", async () => {
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: NOW });
+  try {
+    const kept = await record("team-del");
+    const gone = await record("team-del");
+    const before = await usageOf("team-del");
+    assert.equal(before.count, 2);
+    const { usage } = await (await api(`/recordings/${gone}`)).json();
+    const [indexKey] = keysUnder(keys.ownerPrefix("service", "team-del")).filter((k) => k.endsWith(`-${gone}`));
+    // The owner list entry holds the start request time, the manifest the later capture start.
+    assert.notEqual(keys.ownerIndexEntry(indexKey!).startedAt, JSON.parse(r2.get(keys.manifest(gone))!.toString("utf8")).startedAt);
+
+    const everything = keysUnder("");
+    const opsBefore = await usageOf("team-del", OPS);
+    assert.equal((await remove(gone, OPS)).status, 404, "another client's recording");
+    assert.deepEqual(keysUnder(""), everything, "nothing was deleted");
+    assert.deepEqual(await usageOf("team-del", OPS), opsBefore);
+
+    sentWebhooks.length = 0;
+    const res = await remove(gone);
+    assert.equal(res.status, 204);
+    assert.deepEqual(keysUnder(keys.meetingPrefix(gone)), []);
+    assert.equal(r2.has(indexKey!), false);
+    const tombstone = keys.usageTombstone("service", "team-del", NOW + 80_000, gone);
+    assert.ok(tombstone.startsWith("usage-tombstones/service/team-del/"));
+    assert.deepEqual(JSON.parse(r2.get(tombstone)!.toString("utf8")), { id: gone, state: "done", endedAt: "2026-11-21T03:01:20.000Z", usage });
+
+    assert.equal((await api(`/recordings/${gone}`)).status, 404);
+    assert.equal((await remove(gone)).status, 404, "a second delete");
+    assert.deepEqual((await (await api("/recordings?ownerId=team-del")).json()).items.map((r: { id: string }) => r.id), [kept]);
+    assert.deepEqual(await usageOf("team-del"), before);
+    const window = async (from: string, to: string) => (await api(`/usage?ownerId=team-del&from=${from}&to=${to}`)).json();
+    assert.equal((await window("2026-11-21T03:01:20Z", "2026-11-21T03:01:21Z")).count, 2, "the deleted recording ended at from");
+    assert.equal((await window("2026-11-21T03:01:21Z", "2026-11-21T04:00:00Z")).count, 0, "both ended before from");
+    assert.equal((await window("2026-11-21T02:00:00Z", "2026-11-21T03:01:20Z")).count, 0, "both ended at to");
+
+    const deleted = (await webhooksOf(gone))["recording.deleted"]!;
+    assert.deepEqual(JSON.parse(deleted).data, { id: gone, ownerId: "team-del", deletedAt: new Date(Date.now()).toISOString() });
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a delete that fails halfway leaves a recording that /usage counts once, and a retry finishes it", async () => {
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: NOW });
+  try {
+    const id = await record("team-retry");
+    const before = await usageOf("team-retry");
+    assert.equal(before.count, 1);
+    // An owner list entry whose manifest is gone must not break /usage.
+    r2.set(keys.ownerIndex("service", "team-retry", NOW + 1_000, newSessionId()), Buffer.alloc(0));
+    assert.deepEqual(await usageOf("team-retry"), before);
+
+    const [indexKey] = keysUnder(keys.ownerPrefix("service", "team-retry")).filter((k) => k.endsWith(`-${id}`));
+    deleteFails = (key) => key === indexKey;
+    const failed = await remove(id);
+    assert.equal(failed.status, 500);
+    assert.equal((await failed.json()).error.code, "internal_error");
+    assert.equal((await api(`/recordings/${id}`)).status, 200, "the manifest is still there");
+    assert.deepEqual(await usageOf("team-retry"), before, "counted once, not as kept and deleted");
+
+    deleteFails = () => false;
+    assert.equal((await remove(id)).status, 204);
+    assert.deepEqual(keysUnder(keys.meetingPrefix(id)), []);
+    assert.equal(r2.has(indexKey!), false);
+    assert.deepEqual(await usageOf("team-retry"), before);
+  } finally {
+    deleteFails = () => false;
+    mock.timers.reset();
+  }
+});
+
+test("a recording that is still running or processing cannot be deleted", async () => {
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: NOW });
+  try {
+    const id = await record("team-busy", { keepRunning: true });
+    const running = await remove(id);
+    assert.equal(running.status, 409);
+    assert.equal((await running.json()).error.code, "recording_active");
+
+    worker.recordings.get(id)!.status = { state: "ended", segments: [], end: { reason: "not_admitted", leftCleanly: true } };
+    mock.timers.tick(5_000);
+    await flush(20);
+    const failed = JSON.parse(r2.get(keys.manifest(id))!.toString("utf8"));
+    await saveEverywhere({ ...failed, status: "processing" });
+    assert.equal((await remove(id)).status, 409, "processing");
+    await saveEverywhere(failed);
+    assert.equal((await remove(id)).status, 204, "a failed recording can be deleted");
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a delete follows the listing across pages, so no object is left behind", async () => {
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: NOW });
+  try {
+    const id = await record("team-pages");
+    for (let i = 0; i < 2_500; i++) r2.set(keys.debug(id, `shot-${i}.png`), Buffer.alloc(1));
+    assert.equal((await remove(id)).status, 204);
+    assert.deepEqual(keysUnder(keys.meetingPrefix(id)), []);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a recording that never got an end time was not counted by /usage, so its delete keeps no tombstone and changes no total", async () => {
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: NOW });
+  try {
+    const id = await record("team-noend");
+    const { endedAt: _gone, ...unended } = JSON.parse(r2.get(keys.manifest(id))!.toString("utf8"));
+    await saveEverywhere(unended);
+    const before = await usageOf("team-noend");
+    assert.equal(before.count, 0);
+    assert.equal((await remove(id)).status, 204);
+    assert.deepEqual(keysUnder(keys.usageTombstonePrefix("service", "team-noend")), []);
+    assert.deepEqual(await usageOf("team-noend"), before);
   } finally {
     mock.timers.reset();
   }
