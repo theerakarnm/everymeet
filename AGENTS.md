@@ -4,12 +4,12 @@ Guidance for AI agents working in this repository.
 
 ## Project overview
 
-Meeting Minutes Bot is a Discord bot that records a voice channel with one audio track per speaker, uploads the audio to Cloudflare R2, transcribes it through OpenRouter, writes Thai meeting minutes, and posts them to a `#meeting-of-minutes` channel.
+Meeting Minutes Bot is an engine that records a Discord voice channel with one audio track per speaker, or a Google Meet call, uploads the audio to Cloudflare R2 (or any S3-compatible bucket), transcribes it through OpenRouter, and writes meeting minutes (Thai by default) that it reports by webhook.
 It serves no web pages: one Hono server answers `/healthz` and the HTTP API under `/api/v1`, and every other path is 404.
 
-Recording flow: `/record` joins the voice channel and writes one 24 kHz mono PCM track per speaker.
+Recording flow: an API start (`POST /api/v1/recordings` with `"platform": "discord"`) joins the voice channel and writes one 24 kHz mono PCM track per speaker; the bot has no slash commands.
 Every 5 minutes a finished segment is uploaded to R2 as FLAC, so a crash loses at most 5 minutes.
-`/end` (or an auto-end rule: 2 h "Continue recording?" prompt, or empty channel for 3 min) stops recording, skips silence, packs each speaker's speech into transcription requests of up to ~2 minutes, interleaves the transcripts by time, generates full and short Thai summaries, and posts them with the full summary and transcript attached.
+A stop over the API (or an auto-end rule: 2 h "Continue recording?" prompt in the voice channel's chat, empty channel for 3 min, or the start's `maxDurationMin`) stops recording, skips silence, packs each speaker's speech into transcription requests of up to ~2 minutes, interleaves the transcripts by time, generates full and short summaries in the start's `language`, and reports `minutes.ready` by webhook.
 If the bot dies mid-meeting, `recoverUnfinished()` closes the meeting at the last heartbeat on restart and processes what it has.
 
 Google Meet calls are recorded without Discord, and only an API client starts one (`POST /api/v1/recordings`).
@@ -17,7 +17,7 @@ The recorder runs on Cloudflare Containers (`meet/`), uploads 5-minute FLAC segm
 The self-hosted recorder (`meet/docker/`, compose profile `meet`, `RECORDER_BACKEND=docker`) serves the same recorder API from any Docker or Podman host, with one runner container per recording.
 Meet recording is optional and stays off unless `MEET_RECORDER_URL` and `MEET_RECORDER_TOKEN` are set; it needs `API_KEYS`.
 The repo is the open-source engine only; accounts, billing, quotas, customer-facing pages, and email belong to a separate hosted service that calls the engine's HTTP API.
-That API under `/api/v1` (off unless `API_KEYS` is set) starts, reads, stops, lists, and deletes Meet recordings for an opaque `ownerId`, serves their artifacts and usage, and offers the source (`GET /api/v1/source`, no key); it reports only through Standard Webhooks signed events from a durable outbox (`docs/api.md`), and a start without a webhook URL is refused so a failed recording notice always reaches the caller.
+That API under `/api/v1` (off unless `API_KEYS` is set) starts, reads, stops, lists, and deletes Meet and Discord recordings for an opaque `ownerId`, serves their artifacts and usage, and offers the source (`GET /api/v1/source`, no key); it reports only through Standard Webhooks signed events from a durable outbox (`docs/api.md`), and a start without a webhook URL is refused so a failed recording notice always reaches the caller.
 
 ## Hard constraint: Node 22, not Bun
 
@@ -34,7 +34,6 @@ npm run build        # tsc -> dist/
 npm start            # node dist/index.js (production)
 npm run typecheck    # tsc over src including tests, no emit
 npm test             # all suites with node:test, requires ffmpeg on PATH
-npm run register     # register slash commands (needs .env, reads dist/, so build first)
 npm run licenses     # check that every dependency license is AGPL-3.0 compatible (run when dependencies change)
 cd meet && npm ci && npm run typecheck && npm test   # the meet-recorder package (Worker + container)
 cd meet && npm run meet:login   # one-time bot Google account sign-in (podman)
@@ -53,7 +52,7 @@ cd meet && npm run build:bot && npm run build:service   # bundles for the runner
 | `src/index.ts` | Entry point: Discord client, HTTP server, signal handling, recovery on boot |
 | `src/config.ts` | Zod env schema (fails fast at boot) plus shared constants (24 kHz sample rate, 5-min segments) |
 | `src/recorder/` | Voice session lifecycle, per-speaker PCM track writer, 5-min FLAC segment uploader |
-| `src/pipeline/` | Meeting processing: `plan.ts` (pure planning math), `assemble`, `transcribe`, `summarize`, `publish`, `run` (orchestrator), `openrouter` (API client) |
+| `src/pipeline/` | Meeting processing: `plan.ts` (pure planning math), `assemble`, `transcribe`, `summarize`, `run` (orchestrator), `openrouter` (API client) |
 | `src/storage/` | `manifest.json` state model, the R2 client, and which stored files are artifacts (artifacts.ts) |
 | `src/storage/keys.ts` | R2 key builders, import-free so the Worker can bundle them |
 | `src/meet/` | Google Meet side of the bot: MeetSession (poll, webhook notices, manifest, activeMeets), recorder client, VAD, link parsing, shared protocol.ts |
@@ -62,7 +61,7 @@ cd meet && npm run build:bot && npm run build:service   # bundles for the runner
 | `src/util/` | ffmpeg wrappers, concurrency limiter, logger, meeting ids (pin.ts), time formatting, wav |
 | `src/test/setup.ts` | Shared test setup: fake env, in-memory R2, scripted OpenRouter fetch, fake webhook sender (mockWebhooks, sentWebhooks), fake meet recorder |
 | `docs/api.md` | The API contract; keep it in step with src/api/ |
-| `diag-commands.mts` | Debug script to inspect slash command registration against the Discord API |
+| `diag-commands.mts` | Debug script that lists the slash commands Discord still holds for the bot (the engine clears them at boot) |
 | `meet/` | Separate npm package: Cloudflare Worker + Durable Object (worker/), the self-hosted docker recorder service sharing worker/core.ts and worker/http.ts (docker/), and the Playwright container runner (bot/) |
 
 ## Code style guidelines
@@ -75,7 +74,7 @@ cd meet && npm run build:bot && npm run build:service   # bundles for the runner
 - All environment access goes through `src/config.ts`; add new variables to the zod schema and to `.env.example` in the same change.
 - Log through the `logger(scope)` helper, not bare `console.log`.
 - Keep pure logic (timeline math, chunk packing, formatting) in I/O-free modules like `pipeline/plan.ts` so it stays unit-testable.
-- User-facing strings in Discord posts and the minutes are Thai; keep that consistent and do not switch times to UTC (`util/time.ts` formats Bangkok time on purpose).
+- User-facing strings in Discord posts and the default (`th`) minutes are Thai; keep that consistent and do not switch times to UTC (`util/time.ts` formats Bangkok time on purpose).
 
 ## Testing instructions
 
@@ -96,7 +95,7 @@ cd meet && npm run build:bot && npm run build:service   # bundles for the runner
 - The container publishes the web port on `127.0.0.1` only; Nginx terminates HTTPS, and `TRUST_PROXY=true` is set only behind that trusted proxy.
 - Meeting ids are 12 random bytes (base64url); validate them against `SESSION_ID_RE` before use.
 - Never commit `.env`, never log tokens or secrets.
-- Consent / PDPA: a Discord `/record` recording is announced in the command channel and the voice channel chat; keep that behavior in any change.
+- Consent / PDPA: a Discord recording is announced in the voice channel's chat with the fixed Thai/English notice and the source link (a start's `consentMessage` is only an extra line, sent without pings); if that post fails, `recording.notice_failed` goes out. Keep that behavior in any change.
 - Recommend an R2 lifecycle rule deleting `meetings/*/segments/` and `meetings/*/debug/` after ~30 days; segments are only crash backups, and Meet failure screenshots in `debug/` can show people.
 - The bot-account session file (`MEET_AUTH_STATE_FILE`) is a full Google login credential: never commit it, never log it, never write it to R2, Durable Object storage, or the manifest.
 - The docker recorder keeps the job (it holds that session) in memory only and hands it to the runner once over the callback; never put it in container env, args, state files, or logs, and keep runner containers unprivileged (no Privileged, no Binds, all capabilities dropped).
@@ -110,13 +109,11 @@ cd meet && npm run build:bot && npm run build:service   # bundles for the runner
 ## Deployment steps
 
 - Production runs via `docker compose up -d --build` (node:22-slim + ffmpeg, non-root user, healthcheck on `/healthz`).
-- After changing slash command definitions, run once: `docker compose exec meeting-bot node dist/register-commands.js`.
 - The `meeting-data` volume keeps in-progress recordings across restarts; `stop_grace_period: 60s` gives shutdown time to flush the last segment.
 - Debug registration with `npx tsx diag-commands.mts`.
 - The Meet recorder (`meet/`) deploys separately to Cloudflare from podman; see `## Google Meet recording` in README.md.
 - The self-hosted recorder instead: build the bundles in `meet/`, then `docker compose --profile meet build` and `docker compose --profile meet up -d`; see "Self-hosted Meet recorder" in README.md.
 - The bot Google account session is mounted read-only from `./secrets` to `/run/secrets/meet` (`MEET_AUTH_STATE_FILE=/run/secrets/meet/meet-auth.json`).
-- After deploying the build without `/record-meet`, run the register command once so Discord drops that removed command.
 
 ## Gotchas
 

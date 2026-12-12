@@ -1,5 +1,4 @@
 import { rmSync } from "node:fs";
-import type { Client } from "discord.js";
 import { emitWebhook } from "../api/events.js";
 import { config, SAMPLE_RATE, SEGMENT_SAMPLES } from "../config.js";
 import { meetingDir, saveEverywhere, saveLocal, unfinishedLocal, type Manifest } from "../storage/manifest.js";
@@ -13,18 +12,17 @@ import { MeetSession } from "../meet/session.js";
 import { buildRawTracks, encodeTracks, mixTracks, totalSamples } from "./assemble.js";
 import { transcribeMeeting, transcriptEntries } from "./transcribe.js";
 import { fullSummary, noSpeechSummaries, shortSummary } from "./summarize.js";
-import { notifyFailure, publishMinutes } from "./publish.js";
 import { listPrefix, meterInto, prefixBytes, restartProcessingUsage, speechSecondsOf, totalBytes } from "./usage.js";
 
 const log = logger("pipeline");
 /** ffmpeg and transcription are heavy; process at most two meetings at once. */
 const queue = pLimit(2);
 
-export function processMeeting(client: Client, m: Manifest): Promise<void> {
-  return queue(() => run(client, m));
+export function processMeeting(m: Manifest): Promise<void> {
+  return queue(() => run(m));
 }
 
-async function run(client: Client, m: Manifest): Promise<void> {
+async function run(m: Manifest): Promise<void> {
   const started = Date.now();
   log.info(`processing ${m.id}`);
   try {
@@ -79,19 +77,6 @@ async function run(client: Client, m: Manifest): Promise<void> {
     usage.storageBytes = totalBytes(stored);
     const artifacts = artifactsOf(keys.meetingPrefix(m.id), stored);
 
-    // 4. The minutes: posted in Discord for /record; an API recording reports by webhook below.
-    if (!m.meet && !m.api) {
-      const notes: string[] = [];
-      if (m.recovered) notes.push("บอทรีสตาร์ทระหว่างประชุม เสียงช่วงท้ายอาจขาดหายไปบางส่วน");
-      if (t.failedChunks > 0) notes.push(`ถอดเสียงไม่สำเร็จ ${t.failedChunks} จาก ${t.totalChunks} ช่วง`);
-      m.outputs.postedMessageUrl = await publishMinutes(client, m, {
-        shortSummary: short,
-        fullSummary: full,
-        transcript: t.text,
-        note: notes.join(" / ") || undefined,
-      });
-    }
-
     m.status = "done";
     await saveEverywhere(m);
     emitWebhook(m, { type: "minutes.ready", summaryShort: short, artifacts });
@@ -108,8 +93,7 @@ async function run(client: Client, m: Manifest): Promise<void> {
     } catch {
       saveLocal(m);
     }
-    if (!m.meet && !m.api) await notifyFailure(client, m, m.error);
-    else emitWebhook(m, { type: "recording.failed" });
+    emitWebhook(m, { type: "recording.failed" });
   }
 }
 
@@ -118,11 +102,11 @@ async function run(client: Client, m: Manifest): Promise<void> {
  * are closed at their last heartbeat. Meetings that were mid-processing are retried. Meet needs no Discord login,
  * so boot runs "meet" first and "discord" once the client is ready.
  */
-export async function recoverUnfinished(client: Client, source: "meet" | "discord"): Promise<void> {
+export async function recoverUnfinished(source: "meet" | "discord"): Promise<void> {
   for (const m of unfinishedLocal()) {
     if ((source === "meet") !== !!m.meet) continue;
     if (m.meet && m.status === "recording") {
-      MeetSession.resume(m, (done) => void processMeeting(client, done));
+      MeetSession.resume(m, (done) => void processMeeting(done));
       continue;
     }
     if (m.status === "recording") {
@@ -141,7 +125,7 @@ export async function recoverUnfinished(client: Client, source: "meet" | "discor
       saveLocal(m);
       emitWebhook(m, { type: "recording.ended" });
     }
-    void processMeeting(client, m);
+    void processMeeting(m);
   }
 }
 

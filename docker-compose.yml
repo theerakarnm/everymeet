@@ -13,7 +13,7 @@ services:
       - ./secrets:/run/secrets/meet:ro
     ports:
       - "127.0.0.1:8787:8787" # Nginx in front terminates HTTPS
-    # Give /end-on-shutdown time to flush the last segment to R2.
+    # Gives a Discord recording that ends at shutdown time to flush its last segment to R2.
     stop_grace_period: 60s
 
   # Self-hosted Google Meet recorder (RECORDER_BACKEND=docker): docker compose --profile meet up -d

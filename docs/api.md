@@ -443,7 +443,7 @@ These breaking changes came with the removal of the engine's web pages and email
 - The error code `email_not_configured` is gone.
 - A start without a webhook URL (no `webhookUrl` and no `WEBHOOK_URL`) answers 400 `invalid_request`.
 - `GET /source` is new.
-- `POST /recordings` takes `platform`; `discord` starts a Discord recording. The Recording gains `platform`, `guildId`, and `channelId`, and `meetCode` is now left out for Discord.
+- `POST /recordings` takes `platform`; `discord` starts a Discord recording, which replaces the removed `/record` and `/end` slash commands. The Recording gains `platform`, `guildId`, and `channelId`, and `meetCode` is now left out for Discord.
 
 ## Using the API from another program
 
