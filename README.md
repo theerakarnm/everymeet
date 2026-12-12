@@ -106,6 +106,8 @@ A Discord client that still shows an old command gets a short private reply that
 Finish every `/record` recording, and wait until its minutes are posted, before you upgrade: the new build processes it but posts nothing and sends no webhook for it.
 The calendar's `DATA_DIR/calendar-handled.json` is no longer read and may be deleted; login links lived only in memory, and no R2 prefix belonged only to the removed features.
 Manifests of older recordings keep their PIN hash, starter and recipient addresses; nothing reads them and the API never returns them.
+A Google Meet recording that an older build started from its `/meet` page or a calendar invitation, and that still runs during the upgrade, finishes with nobody told: it has no API owner, so no webhook goes out, no email is sent, and the API never shows it.
+Finish those recordings before you upgrade.
 
 ### 1. Discord application
 1. Discord Developer Portal → New Application → **Bot** → copy the token (`DISCORD_TOKEN`).
@@ -247,17 +249,17 @@ The service caps its own recordings at `MAX_CONCURRENT_RECORDINGS` and answers `
 Keep both equal, which one shared `.env` does.
 No port is published to the host.
 On SELinux hosts (Fedora, RHEL, Podman machines) the compose file turns off SELinux labels for the service, because SELinux otherwise refuses it the socket.
-The engine reaches the service on the compose network, and the runners reach only its callback port on their own network `meet-runners`, which the engine is not on.
+The engine reaches the service on the compose network, and the runners reach it on their own network `meet-runners`, which the engine is not on.
+Runners can reach both ports of the service: the callback port 8789, and the API port 8788, which refuses every call without `MEET_RECORDER_TOKEN`.
 Each runner proves itself with its own random token; the service stores only the token's hash, so callbacks still work after a restart.
 The bot account session goes to a runner only over that callback, once, and is never stored, logged, or put in container settings.
 Runners get no privileges, no host paths, no capabilities, a 4 GB memory cap, a process cap, and a 512 MB `/dev/shm`.
 
 The service mounts the Docker socket, and access to that socket is root on the host.
 Anyone who takes over the service can take over the host.
-Two safer options:
 
-- A socket proxy that allows only the `/containers` endpoints and serves them on a unix socket; point `DOCKER_SOCKET` at it.
-- Rootless Podman: enable the user's `podman.socket` and mount `$XDG_RUNTIME_DIR/podman/podman.sock` instead of `/var/run/docker.sock`, so the runners run without root on the host.
+- A socket proxy that allows only the `/containers` endpoints (served on a unix socket; point `DOCKER_SOCKET` at it) narrows what the service can ask for, but it does not remove that risk: whoever can create containers can create one that mounts the host, so it is still root-equivalent.
+- Rootless Podman is the real mitigation: enable the user's `podman.socket` and mount `$XDG_RUNTIME_DIR/podman/podman.sock` instead of `/var/run/docker.sock`, so the service and the runners never have root on the host.
 
 Sign in the bot Google account on the same host through noVNC.
 `npm run meet:login` in `meet/` uses podman; with Docker run `docker run --rm -it -p 127.0.0.1:6080:6080 -v "$PWD/auth:/out" everymeet-meet-runner:local login` in `meet/`.
@@ -295,6 +297,8 @@ This program is free software under the GNU Affero General Public License, versi
 If you run a modified version for others over a network, section 13 asks you to offer them your modified source.
 The engine has no web pages, so it makes that offer in its API: `GET /api/v1/source` answers without an API key with the license and `SOURCE_CODE_URL`.
 `SOURCE_CODE_URL` defaults to the public upstream repository; if you change the code, point it at your own source.
+People in a recorded Discord voice channel get the same offer in the bot's recording notice, which links `SOURCE_CODE_URL` in the channel's chat.
+A Discord engine always has `API_KEYS` (Discord recordings start only over the API), so `GET /api/v1/source` is always there too.
 The recorder Worker and container in `meet/` are part of the same program and the same license.
 The Docker images include ffmpeg (Debian, GPL) and Chromium (in the Playwright base image) as separate programs under their own licenses.
 Programs that only call the HTTP API (`docs/api.md`) are separate works; do not import engine modules into them.
