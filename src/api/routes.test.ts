@@ -102,6 +102,21 @@ test("the global limits answer 409 and 503", async () => {
   assert.equal(busy.headers.get("retry-after"), "60");
 });
 
+test("a recorder with no free slot answers 503 busy with Retry-After, and the start leaves nothing behind", async () => {
+  worker.busy = true;
+  try {
+    const res = await start({ ownerId: "team-busy" });
+    assert.equal(res.status, 503);
+    assert.equal((await res.json()).error.code, "busy");
+    assert.equal(res.headers.get("retry-after"), "60");
+  } finally {
+    worker.busy = false;
+  }
+  assert.equal(activeMeets.size, 0);
+  assert.deepEqual([...r2.keys()].filter((k) => k.startsWith(keys.ownerPrefix("service", "team-busy"))), [], "the owner list entry is removed");
+  assert.match(worker.requests.at(-1)!, /^POST \/recordings\/[\w-]+\/stop$/, "a stop is still sent");
+});
+
 test("an owner's recordings are listed newest first, page by page, only for the client that started them", async () => {
   const T = Date.UTC(2026, 10, 20, 3);
   const seed = (startedAt: number, client = "service") => {

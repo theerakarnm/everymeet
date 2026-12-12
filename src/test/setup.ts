@@ -148,6 +148,8 @@ export function fakeMeetRecorder() {
     requests: [] as string[],
     down: false,
     failStart: false,
+    /** Answers a start with 429, as the docker recorder does when its own cap is reached. */
+    busy: false,
   };
   globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
     if (fake.down) throw new TypeError("fetch failed");
@@ -157,6 +159,7 @@ export function fakeMeetRecorder() {
     const rec = fake.recordings.get(id!);
     if (init.method === "POST" && action === undefined) {
       if (fake.failStart) return new Response("no container instance available", { status: 500 });
+      if (fake.busy) return new Response("busy", { status: 429 });
       fake.recordings.set(id!, { job: JSON.parse(String(init.body)), status: { state: "starting", segments: [] }, stopped: false });
       return new Response(null, { status: 202 });
     }
