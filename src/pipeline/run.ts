@@ -12,7 +12,7 @@ import { MeetSession } from "../meet/session.js";
 import { buildRawTracks, encodeTracks, mixTracks, totalSamples } from "./assemble.js";
 import { transcribeMeeting, transcriptEntries } from "./transcribe.js";
 import { fullSummary, noSpeechSummaries, shortSummary } from "./summarize.js";
-import { listPrefix, meterInto, prefixBytes, restartProcessingUsage, speechSecondsOf, totalBytes } from "./usage.js";
+import { emptyProcessingUsage, listPrefix, meterInto, prefixBytes, recordedPeople, restartProcessingUsage, speechSecondsOf, totalBytes, type UsageCounters } from "./usage.js";
 
 const log = logger("pipeline");
 /** ffmpeg and transcription are heavy; process at most two meetings at once. */
@@ -122,6 +122,8 @@ export async function recoverUnfinished(source: "meet" | "discord"): Promise<voi
         p.utterances = p.utterances.filter((u) => u.start < end).map((u) => ({ ...u, end: Math.min(u.end, end) }));
         p.segments = p.segments.filter((s) => s * SEGMENT_SAMPLES < end);
       }
+      const usage: UsageCounters = (m.usage ??= emptyProcessingUsage());
+      usage.participants = recordedPeople(m.participants);
       saveLocal(m);
       emitWebhook(m, { type: "recording.ended" });
     }

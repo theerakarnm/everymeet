@@ -294,6 +294,7 @@ test("each speaker gets their own track, placed at the real time they spoke; bot
   assert.equal(sec(b[0].start), 60);
   assert.equal(sec(b[0].end - b[0].start), 3);
   assert.equal((m.endedAt - m.startedAt) / 1000, 91, "meeting length includes the last words");
+  assert.equal(m.usage.participants, 2, "Alice and Bob; the music bot is not counted");
 });
 
 test("finished 5-minute segments are backed up to R2 while the meeting is still running", async () => {

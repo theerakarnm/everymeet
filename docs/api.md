@@ -115,7 +115,7 @@ While a recording is processing, `GET /recordings/{id}` and the list show the co
 | --- | --- | --- |
 | `recordedSeconds` | number or null | Length of the recorded audio in seconds; `null` until the recorder reported the end with audio. |
 | `speechSeconds` | number or null | Seconds in which anyone spoke (overlapping speech counts once); `null` until processing found them. |
-| `participants` | number or null | The most people in the call at once besides the recorder bot; `null` until the recorder reported the end, and when it could not count them. |
+| `participants` | number or null | Google Meet: the most people in the call at once besides the recorder bot; `null` until the recorder reported the end, and when it could not count them. Discord: the distinct people whose voice was recorded (other bots are never recorded), known from the end. |
 | `recorderSeconds` | number | Seconds from the start request until the recorder reported the end; left out until then. |
 | `storageBytes` | number or null | Bytes stored for the recording when processing ended, or failed; `null` until then, when nothing was recorded, and when the storage could not be listed. It leaves out the last rewrites of the recording's own state file, so it can be off by a few KB. |
 | `transcription.calls` | number | Transcription answers received, fallback model answers included; refused requests do not count. |
