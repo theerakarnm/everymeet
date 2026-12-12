@@ -1,6 +1,6 @@
 import { MEET_PARTICIPANT_ID, type RecordingState } from "../meet/protocol.js";
 import type { Artifact } from "../storage/artifacts.js";
-import type { MeetManifest } from "../storage/manifest.js";
+import { apiOwnerOf, type Manifest } from "../storage/manifest.js";
 import type { UsageCounters } from "../pipeline/usage.js";
 import { logger } from "../util/log.js";
 import { enqueueWebhook } from "./outbox.js";
@@ -19,7 +19,12 @@ export interface RecordingView {
   metadata: Record<string, string>;
   state: ApiState;
   stopping: boolean;
-  meetCode: string;
+  platform: "meet" | "discord";
+  /** Google Meet only. */
+  meetCode?: string;
+  /** Discord only: the server and the voice channel. */
+  guildId?: string;
+  channelId?: string;
   title: string;
   /** ISO time: when the start was asked, then (once audio capture began) when capture started. */
   startedAt: string;
@@ -35,19 +40,28 @@ export interface RecordingView {
 
 const iso = (ms: number | undefined) => (ms === undefined ? undefined : new Date(ms).toISOString());
 
-function stateOf(m: MeetManifest, live?: { state: RecordingState }): ApiState {
+function stateOf(m: Manifest, live?: { state: RecordingState }): ApiState {
   if (m.status !== "recording") return m.status;
   if (live) return live.state === "ended" ? "processing" : live.state;
-  return m.participants[MEET_PARTICIPANT_ID] ? "recording" : "starting";
+  // A Discord recording is saved only once the bot is in the channel.
+  return !m.meet || m.participants[MEET_PARTICIPANT_ID] ? "recording" : "starting";
+}
+
+/** The fields that tell where a recording was made. */
+function placeOf(m: Manifest): Pick<RecordingView, "platform" | "meetCode" | "guildId" | "channelId" | "title"> {
+  if (m.meet) return { platform: "meet", meetCode: m.meet.code, title: m.meet.title };
+  return { platform: "discord", guildId: m.guildId, channelId: m.voiceChannelId, title: m.title ?? m.voiceChannelName };
 }
 
 /**
  * The one shape of a recording for API answers and webhook bodies, built field by field: never the transcript,
  * the full summary, audio links, or what older manifests still hold (a PIN hash, recipient addresses).
  */
-export function recordingView(m: MeetManifest, live?: { state: RecordingState; stopping: boolean }, summaryShort?: string): RecordingView {
-  const api = m.meet.api!;
-  const captured = !!m.participants[MEET_PARTICIPANT_ID];
+export function recordingView(m: Manifest, live?: { state: RecordingState; stopping: boolean }, summaryShort?: string): RecordingView {
+  const api = apiOwnerOf(m);
+  if (!api) throw new Error(`${m.id} is not an API recording`);
+  // A Discord recording captures from its start; a Meet one once the bot is in the call.
+  const captured = !m.meet || !!m.participants[MEET_PARTICIPANT_ID];
   return {
     id: m.id,
     client: api.client,
@@ -55,8 +69,7 @@ export function recordingView(m: MeetManifest, live?: { state: RecordingState; s
     metadata: api.metadata,
     state: stateOf(m, live),
     stopping: live?.stopping ?? false,
-    meetCode: m.meet.code,
-    title: m.meet.title,
+    ...placeOf(m),
     startedAt: iso(m.startedAt)!,
     endedAt: iso(m.endedAt),
     endCode: m.endCode,
@@ -85,15 +98,15 @@ const WEBHOOK_USAGE: Record<RecordingEvent["type"], (u: UsageCounters | undefine
   "minutes.ready": usageView,
 };
 
-function recordingData(m: MeetManifest, e: RecordingEvent): object {
+function recordingData(m: Manifest, e: RecordingEvent): object {
   const usage = WEBHOOK_USAGE[e.type](m.usage);
   if (e.type !== "minutes.ready") return { ...recordingView(m), usage };
   return { ...recordingView(m, undefined, e.summaryShort), usage, artifacts: e.artifacts };
 }
 
 /** Queues a webhook for an API recording that has a webhook URL; other recordings are ignored. Never throws. */
-export function emitWebhook(m: MeetManifest, e: WebhookEvent): void {
-  const api = m.meet.api;
+export function emitWebhook(m: Manifest, e: WebhookEvent): void {
+  const api = apiOwnerOf(m);
   if (!api?.webhookUrl) return;
   try {
     // A deleted recording is told by id alone: nothing that the delete was meant to remove.

@@ -1,7 +1,7 @@
 import { rmSync } from "node:fs";
 import { listPrefix, type ObjectLister } from "../pipeline/usage.js";
 import { keys } from "../storage/keys.js";
-import { meetingDir, type ApiOwner, type MeetManifest } from "../storage/manifest.js";
+import { meetingDir, type ApiOwner, type Manifest } from "../storage/manifest.js";
 import { pLimit } from "../util/limit.js";
 import { emitWebhook } from "./events.js";
 import { usageView, type UsageTombstone } from "./usage.js";
@@ -14,7 +14,7 @@ export interface RecordingStorage {
 }
 
 /** The numbers /usage keeps; storageBytes is the manifest's, so a retried delete writes the same body. */
-const tombstoneOf = (m: Pick<MeetManifest, "id" | "status" | "usage">, endedAt: number): UsageTombstone => ({
+const tombstoneOf = (m: Pick<Manifest, "id" | "status" | "usage">, endedAt: number): UsageTombstone => ({
   id: m.id,
   state: m.status,
   endedAt: new Date(endedAt).toISOString(),
@@ -25,7 +25,7 @@ const tombstoneOf = (m: Pick<MeetManifest, "id" | "status" | "usage">, endedAt: 
  * Deletes every stored object of a final API recording, keeping only its usage numbers for /usage totals.
  * The manifest goes last, so a failure anywhere leaves a recording that a retry finds and deletes again.
  */
-export async function deleteRecording(store: RecordingStorage, m: MeetManifest, owner: ApiOwner, deletedAt: number): Promise<void> {
+export async function deleteRecording(store: RecordingStorage, m: Manifest, owner: ApiOwner, deletedAt: number): Promise<void> {
   // Without an end it never counted in /usage, so there is nothing to keep.
   if (m.endedAt !== undefined) {
     const key = keys.usageTombstone(owner.client, owner.ownerId, m.endedAt, m.id);

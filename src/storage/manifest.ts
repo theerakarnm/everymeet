@@ -27,9 +27,13 @@ export interface Participant {
 /** What every recording has, whatever started it. */
 interface ManifestBase {
   id: string;
+  /** Epoch ms the start was asked for; startedAt later becomes the capture start. Absent on older recordings. */
+  requestedAt?: number;
   startedAt: number;
   endedAt?: number;
   endReason?: string;
+  /** Why it ended, for machines (the API); endReason is the text for people. */
+  endCode?: EndReason | "recorder_lost";
   /** Last time the recorder was alive; used as the end time after a crash. */
   heartbeatAt: number;
   status: MeetingStatus;
@@ -51,6 +55,10 @@ interface ManifestBase {
 /** A Discord voice channel recording; its minutes are posted in Discord. */
 export interface DiscordManifest extends ManifestBase {
   meet?: undefined;
+  /** Absent on recordings started with /record; the API never shows those. */
+  api?: ApiOwner;
+  /** The start request's title. */
+  title?: string;
   guildId: string;
   guildName: string;
   voiceChannelId: string;
@@ -90,13 +98,12 @@ export interface MeetInfo {
 /** A Google Meet recording (one mixed track); it reports by webhook. */
 export interface MeetManifest extends ManifestBase {
   meet: MeetInfo;
-  /** Epoch ms the start was asked for; startedAt later becomes the capture start. */
-  requestedAt?: number;
-  /** Why it ended, for machines (the API); endReason is the Thai text for people. */
-  endCode?: EndReason | "recorder_lost";
 }
 
 export type Manifest = DiscordManifest | MeetManifest;
+
+/** Who started a recording over the API; undefined for recordings started otherwise, which the API never shows. */
+export const apiOwnerOf = (m: Manifest): ApiOwner | undefined => (m.meet ? m.meet.api : m.api);
 
 export const meetingDir = (id: string) => join(config().DATA_DIR, "meetings", id);
 

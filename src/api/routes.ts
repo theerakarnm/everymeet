@@ -10,7 +10,7 @@ import { transcriptEntrySchema, type TranscriptEntry } from "../pipeline/transcr
 import { listPrefix } from "../pipeline/usage.js";
 import { artifactsOf } from "../storage/artifacts.js";
 import { keys } from "../storage/keys.js";
-import { loadLocal, loadRemote, type ApiOwner, type MeetManifest } from "../storage/manifest.js";
+import { apiOwnerOf, loadLocal, loadRemote, type ApiOwner, type Manifest } from "../storage/manifest.js";
 import { deleteObject, getText, listKeys, listObjects, presign, putText, putTextIfAbsent } from "../storage/r2.js";
 import { pLimit } from "../util/limit.js";
 import { logger } from "../util/log.js";
@@ -59,13 +59,16 @@ const startBody = z.strictObject({
 
 export const fail = (c: Context, status: ContentfulStatusCode, code: string, message: string) => c.json({ error: { code, message } }, status);
 
-/** The caller's own Meet recording: the live session first, else the local, else the R2 manifest. Other clients' and Discord recordings are not found. */
-export async function findRecording(client: string, id: string): Promise<{ m: MeetManifest; api: ApiOwner; live?: MeetSession } | undefined> {
+/**
+ * The caller's own recording, Meet or Discord: the live session first, else the local, else the stored manifest.
+ * Other clients' recordings and recordings not started over the API are not found.
+ */
+export async function findRecording(client: string, id: string): Promise<{ m: Manifest; api: ApiOwner; live?: MeetSession } | undefined> {
   if (!SESSION_ID_RE.test(id)) return undefined;
   const live = [...activeMeets.values()].find((s) => s.id === id);
   const m = live?.manifest ?? loadLocal(id) ?? (await loadRemote(id));
-  const api = m?.meet?.api;
-  if (!m?.meet || api?.client !== client) return undefined;
+  const api = m && apiOwnerOf(m);
+  if (!m || api?.client !== client) return undefined;
   return { m, api, live };
 }
 

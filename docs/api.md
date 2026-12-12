@@ -73,8 +73,11 @@ Fields without a value are left out.
 | `metadata` | object | The string pairs given at the start, returned unchanged. |
 | `state` | string | Where the recording is; see below. |
 | `stopping` | boolean | True once someone asked the recorder to stop and it has not reported the end yet. |
-| `meetCode` | string | The Meet code, for example `abc-defg-hij`. |
-| `title` | string | The title given at the start, or `Google Meet <code>`. |
+| `platform` | string | `meet` or `discord`. |
+| `meetCode` | string | Google Meet only: the Meet code, for example `abc-defg-hij`. |
+| `guildId` | string | Discord only: the server id. |
+| `channelId` | string | Discord only: the voice channel id. |
+| `title` | string | The title given at the start; else `Google Meet <code>`, or the voice channel name for Discord. |
 | `startedAt` | string | When the start was asked; once audio capture began, when capture started. |
 | `endedAt` | string | When the recording ended. |
 | `endCode` | string | Why it ended, for programs; see below. |
