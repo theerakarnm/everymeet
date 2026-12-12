@@ -183,13 +183,16 @@ export function apiRoutes(deps: { startMeet: StartMeet }): Hono<ApiEnv> {
     if ("error" in hook) {
       return fail(c, 400, hook.error, "webhookUrl must be https (http only on localhost) on WEBHOOK_URL's origin or one in WEBHOOK_ALLOWED_ORIGINS.");
     }
+    // A failed recording notice reaches the caller only by webhook, so a start must have somewhere to send it.
+    if (!hook.url) {
+      return fail(c, 400, "invalid_request", "A start needs a webhook URL: send webhookUrl, or set WEBHOOK_URL on the engine.");
+    }
     let s: MeetSession;
     try {
       s = await deps.startMeet({
         ...meet,
         title: b.title ?? `Google Meet ${meet.code}`,
         trigger: "api",
-        // Without a webhook URL the caller polls GET /recordings/{id}.
         api: { client, ownerId: b.ownerId, metadata: b.metadata, webhookUrl: hook.url },
       });
     } catch (err) {

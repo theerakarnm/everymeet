@@ -224,9 +224,6 @@ export class MeetSession {
     await this.save();
     // The Meet chat notice is the only consent notice; if it failed, the API caller must tell people.
     if (!status.consentPosted) {
-      if (!this.manifest.meet.api?.webhookUrl) {
-        log.error(`${this.id} notice_failed_undeliverable: the Meet chat notice failed and no webhook can tell the API caller`);
-      }
       emitWebhook(this.manifest, { type: "recording.notice_failed" });
     }
   }

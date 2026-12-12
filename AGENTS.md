@@ -17,7 +17,7 @@ The recorder runs on Cloudflare Containers (`meet/`), uploads 5-minute FLAC segm
 The self-hosted recorder (`meet/docker/`, compose profile `meet`, `RECORDER_BACKEND=docker`) serves the same recorder API from any Docker or Podman host, with one runner container per recording.
 Meet recording is optional and stays off unless `MEET_RECORDER_URL` and `MEET_RECORDER_TOKEN` are set; it needs `API_KEYS`.
 The repo is the open-source engine only; accounts, billing, quotas, customer-facing pages, and email belong to a separate hosted service that calls the engine's HTTP API.
-That API under `/api/v1` (off unless `API_KEYS` is set) starts, reads, stops, lists, and deletes Meet recordings for an opaque `ownerId`, serves their artifacts and usage, and offers the source (`GET /api/v1/source`, no key); it reports only through Standard Webhooks signed events from a durable outbox (`docs/api.md`), and a caller without a webhook URL polls.
+That API under `/api/v1` (off unless `API_KEYS` is set) starts, reads, stops, lists, and deletes Meet recordings for an opaque `ownerId`, serves their artifacts and usage, and offers the source (`GET /api/v1/source`, no key); it reports only through Standard Webhooks signed events from a durable outbox (`docs/api.md`), and a start without a webhook URL is refused so a failed recording notice always reaches the caller.
 
 ## Hard constraint: Node 22, not Bun
 
