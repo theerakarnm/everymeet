@@ -41,10 +41,6 @@ const startBody = z.strictObject({
     .record(z.string().max(40), z.string().max(500))
     .refine((m) => Object.keys(m).length <= 20, "at most 20 entries")
     .default({}),
-  delivery: z.discriminatedUnion("mode", [
-    z.strictObject({ mode: z.literal("email"), starter: z.email(), recipients: z.array(z.email()).max(50).default([]) }),
-    z.strictObject({ mode: z.literal("webhook") }),
-  ]),
   webhookUrl: z.string().max(2000).optional(),
 });
 
@@ -181,27 +177,18 @@ export function apiRoutes(deps: { startMeet: StartMeet }): Hono<ApiEnv> {
     const b = parsed.data;
     const meet = parseMeetUrl(b.meetUrl);
     if (!meet) return fail(c, 400, "invalid_meet_url", "meetUrl is not a Google Meet link like https://meet.google.com/abc-defg-hij.");
-    const cfg = config();
-    if (b.delivery.mode === "email" && !(cfg.RESEND_API_KEY && cfg.EMAIL_FROM)) {
-      return fail(c, 422, "email_not_configured", "This engine has no email sender; use delivery mode webhook.");
-    }
-    const hook = resolveWebhookUrl(b.webhookUrl, cfg);
+    const hook = resolveWebhookUrl(b.webhookUrl, config());
     if ("error" in hook) {
       return fail(c, 400, hook.error, "webhookUrl must be https (http only on localhost) on WEBHOOK_URL's origin or one in WEBHOOK_ALLOWED_ORIGINS.");
     }
-    if (b.delivery.mode === "webhook" && !hook.url) {
-      return fail(c, 400, "webhook_url_required", "Delivery mode webhook needs webhookUrl or a configured WEBHOOK_URL.");
-    }
-    const email = b.delivery.mode === "email" ? b.delivery : undefined;
     let s: MeetSession;
     try {
       s = await deps.startMeet({
         ...meet,
         title: b.title ?? `Google Meet ${meet.code}`,
         trigger: "api",
-        startedBy: email?.starter.toLowerCase(),
-        recipients: email?.recipients.map((r) => r.toLowerCase()) ?? [],
-        api: { client, ownerId: b.ownerId, metadata: b.metadata, delivery: b.delivery.mode, webhookUrl: hook.url },
+        // Without a webhook URL the caller polls GET /recordings/{id}.
+        api: { client, ownerId: b.ownerId, metadata: b.metadata, webhookUrl: hook.url },
       });
     } catch (err) {
       if (err instanceof MeetRefused && err.reason === "already_recording") {

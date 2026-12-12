@@ -2,9 +2,7 @@ import { rmSync } from "node:fs";
 import type { Client } from "discord.js";
 import { emitWebhook } from "../api/events.js";
 import { config, SAMPLE_RATE, SEGMENT_SAMPLES } from "../config.js";
-import { sendEmail } from "../email/send.js";
-import { minutesMail, processingFailedMail } from "../email/messages.js";
-import { emailStarter, meetingDir, saveEverywhere, saveLocal, unfinishedLocal, type Manifest, type MeetManifest } from "../storage/manifest.js";
+import { meetingDir, saveEverywhere, saveLocal, unfinishedLocal, type Manifest } from "../storage/manifest.js";
 import { artifactsOf } from "../storage/artifacts.js";
 import { keys } from "../storage/keys.js";
 import { listObjects, putFile, putText } from "../storage/r2.js";
@@ -82,27 +80,16 @@ async function run(client: Client, m: Manifest): Promise<void> {
     usage.storageBytes = totalBytes(stored);
     const artifacts = artifactsOf(keys.meetingPrefix(m.id), stored);
 
-    // 4. The minutes: by email for Google Meet, in Discord otherwise.
-    const notes: string[] = [];
-    if (m.recovered) {
-      notes.push(
-        m.meet
-          ? "บอท Google Meet หยุดทำงานระหว่างประชุม เสียงช่วงท้ายอาจขาดหายไปบางส่วน"
-          : "บอทรีสตาร์ทระหว่างประชุม เสียงช่วงท้ายอาจขาดหายไปบางส่วน",
-      );
-    }
-    if (t.failedChunks > 0) notes.push(`ถอดเสียงไม่สำเร็จ ${t.failedChunks} จาก ${t.totalChunks} ช่วง`);
-    const note = notes.join(" / ") || undefined;
-    if (m.meet) {
-      const starter = emailStarter(m);
-      // Webhook mode: the caller sends its own emails after minutes.ready. Nobody spoke: only the starter is told.
-      if (starter) await emailMinutes(m, t.lines.length > 0 ? m.meet.recipients : [starter], { shortSummary: short, note });
-    } else {
+    // 4. The minutes: posted in Discord for /record; a Google Meet recording reports by webhook below.
+    if (!m.meet) {
+      const notes: string[] = [];
+      if (m.recovered) notes.push("บอทรีสตาร์ทระหว่างประชุม เสียงช่วงท้ายอาจขาดหายไปบางส่วน");
+      if (t.failedChunks > 0) notes.push(`ถอดเสียงไม่สำเร็จ ${t.failedChunks} จาก ${t.totalChunks} ช่วง`);
       m.outputs.postedMessageUrl = await publishMinutes(client, m, {
         shortSummary: short,
         fullSummary: full,
         transcript: t.text,
-        note,
+        note: notes.join(" / ") || undefined,
       });
     }
 
@@ -123,39 +110,11 @@ async function run(client: Client, m: Manifest): Promise<void> {
       saveLocal(m);
     }
     if (m.meet) {
-      const starter = emailStarter(m);
-      if (starter) {
-        await sendEmail({ to: starter, ...processingFailedMail({ id: m.id, title: m.meet.title, startedAt: m.startedAt, error: m.error }) })
-          .catch((e) => log.error(`could not email the failure of ${m.id}`, e));
-      }
       emitWebhook(m, { type: "recording.failed" });
     } else {
       await notifyFailure(client, m, m.error);
     }
   }
-}
-
-/** Emails the minutes to each recipient on their own; fails only when nobody got them. */
-async function emailMinutes(m: MeetManifest, recipients: string[], o: { shortSummary: string; note?: string }): Promise<void> {
-  const mail = minutesMail({
-    title: m.meet.title,
-    startedAt: m.startedAt,
-    seconds: totalSamples(m) / SAMPLE_RATE,
-    startedBy: m.meet.startedBy ?? "-",
-    endReason: m.endReason,
-    ...o,
-  });
-  let sent = 0;
-  for (const to of recipients) {
-    try {
-      await sendEmail({ to, ...mail });
-      sent++;
-    } catch (err) {
-      log.error(`minutes email for ${m.id} not sent`, err);
-    }
-  }
-  if (sent === 0) throw new Error("the minutes email could not be sent to anyone");
-  log.info(`${m.id}: minutes emailed to ${sent} of ${recipients.length}`);
 }
 
 /**

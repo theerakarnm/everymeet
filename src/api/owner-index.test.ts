@@ -1,12 +1,11 @@
 import { afterEach, beforeEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { fakeMeetRecorder, flush, mockEmail, mockR2, r2 } from "../test/setup.js";
+import { fakeMeetRecorder, flush, mockR2, r2 } from "../test/setup.js";
 
 let putFails: (key: string) => boolean = () => false;
 let deleteFails = false;
 let puts = 0;
 mockR2({ failPuts: (key) => (puts++, putFails(key)), failDeletes: () => deleteFails });
-mockEmail();
 const worker = fakeMeetRecorder();
 process.env.TRUST_PROXY = "true";
 const { createApp } = await import("../web/server.js");
@@ -22,7 +21,7 @@ const api = async (path: string, body?: unknown) =>
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 const start = (code = "abc-defg-hij", ownerId = "team-idx") =>
-  api("/recordings", { meetUrl: `https://meet.google.com/${code}`, ownerId, delivery: { mode: "webhook" } });
+  api("/recordings", { meetUrl: `https://meet.google.com/${code}`, ownerId });
 const indexKeys = () => [...r2.keys()].filter((k) => k.startsWith(keys.ownerPrefix("service", "team-idx")));
 const failingOwner = (key: string) => key.startsWith(keys.ownerPrefix("service", "team-idx"));
 const errorCode = async (res: Response) => (await res.json()).error.code;

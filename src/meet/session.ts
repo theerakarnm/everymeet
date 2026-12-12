@@ -1,16 +1,14 @@
 import { readFileSync, rmSync } from "node:fs";
 import { emitWebhook } from "../api/events.js";
 import { config, MEET_ADMIT_TIMEOUT_MS, MEET_MAX_DURATION_LIMIT_MIN, SAMPLE_RATE, SEGMENT_SAMPLES } from "../config.js";
-import { consentMissingMail, describeMeetEnd, notRecordedMail, type Mail } from "../email/messages.js";
-import { sendEmail } from "../email/send.js";
-import { emailStarter, meetingDir, saveEverywhere, saveLocal, type MeetInfo, type MeetManifest } from "../storage/manifest.js";
+import { meetingDir, saveEverywhere, saveLocal, type ApiOwner, type MeetInfo, type MeetManifest } from "../storage/manifest.js";
 import { keys } from "../storage/keys.js";
 import { deleteObject, putText } from "../storage/r2.js";
 import { emptyProcessingUsage, type UsageCounters } from "../pipeline/usage.js";
 import { logger } from "../util/log.js";
 import { newSessionId } from "../util/pin.js";
 import { sleep } from "../util/time.js";
-import { MEET_PARTICIPANT_ID, type RecordingState, type RecordingStatus } from "./protocol.js";
+import { MEET_PARTICIPANT_ID, type EndReason, type RecordingState, type RecordingStatus } from "./protocol.js";
 import { recorder } from "./recorder-client.js";
 
 const log = logger("meet");
@@ -28,7 +26,10 @@ export const MEET_SPEAKER_NAME = "เสียงรวมจาก Google Meet"
 type OnFinished = (manifest: MeetManifest) => void;
 
 /** How the API starts a recording (src/index.ts binds the processing callback). */
-export type StartMeet = (meet: MeetInfo) => Promise<MeetSession>;
+export type StartMeet = (meet: MeetStart) => Promise<MeetSession>;
+
+/** What a new recording starts with: every start now comes from an API client. */
+export type MeetStart = MeetInfo & { api: ApiOwner };
 
 /** The meet-recorder Worker runs at most this many containers (max_instances in meet/wrangler.jsonc). */
 export const MAX_MEET_RECORDINGS = 2;
@@ -63,7 +64,7 @@ export class MeetRefused extends Error {
 
 /**
  * A Google Meet recording. The meet-recorder Worker's container (meet/) does the recording; this side owns
- * the manifest, polls the recorder, emails the starter about problems, and hands the result to processing.
+ * the manifest, polls the recorder, reports problems by webhook, and hands the result to processing.
  */
 export class MeetSession {
   private tick?: NodeJS.Timeout;
@@ -81,8 +82,8 @@ export class MeetSession {
     this.giveUpAt = manifest.startedAt + MEET_ADMIT_TIMEOUT_MS + config().MEET_MAX_DURATION_MIN * 60_000 + GIVE_UP_GRACE_MS;
   }
 
-  /** Sends the bot into `meet`. The starter always gets the minutes too. Throws MeetRefused when a limit is reached. */
-  static async start(meet: MeetInfo, onFinished: OnFinished): Promise<MeetSession> {
+  /** Sends the bot into `meet`. Throws MeetRefused when a limit is reached. */
+  static async start(meet: MeetStart, onFinished: OnFinished): Promise<MeetSession> {
     const c = config();
     const now = Date.now();
     // Checked and reserved in one synchronous block, so two starts at the same moment cannot both pass.
@@ -91,7 +92,7 @@ export class MeetSession {
     starting.add(meet.code);
     const manifest: MeetManifest = {
       id: newSessionId(),
-      meet: { ...meet, recipients: [...new Set([meet.startedBy, ...meet.recipients].filter((e): e is string => !!e))] },
+      meet,
       requestedAt: now,
       startedAt: now,
       heartbeatAt: now,
@@ -102,7 +103,7 @@ export class MeetSession {
     let indexKey: string | undefined;
     try {
       // Listed before the recorder starts: a recording that the owner list misses would never show up in /usage.
-      if (meet.api) indexKey = await writeOwnerIndex(meet.api.client, meet.api.ownerId, manifest);
+      indexKey = await writeOwnerIndex(meet.api.client, meet.api.ownerId, manifest);
       // Checked again and registered in one synchronous block: other recordings may have started during the write.
       checkLimits(meet.code);
       activeMeets.set(meet.code, s);
@@ -134,7 +135,7 @@ export class MeetSession {
     }
     await s.save();
     s.tick = setInterval(() => void s.poll(), TICK_MS);
-    log.info(`recording Google Meet ${meet.code} as ${manifest.id} (${meet.trigger}, started by ${meet.startedBy ?? `API client ${meet.api?.client}`})`);
+    log.info(`recording Google Meet ${meet.code} as ${manifest.id} for API client ${meet.api.client}`);
     return s;
   }
 
@@ -224,9 +225,11 @@ export class MeetSession {
       uploaded: [],
     };
     await this.save();
-    // The Meet chat notice is the only consent notice; if it failed, the starter (or, in webhook mode, the caller) must tell people.
+    // The Meet chat notice is the only consent notice; if it failed, the API caller must tell people.
     if (!status.consentPosted) {
-      await this.email(consentMissingMail({ title: this.manifest.meet.title, code: this.code }));
+      if (!this.manifest.meet.api?.webhookUrl) {
+        log.error(`${this.id} notice_failed_undeliverable: the Meet chat notice failed and no webhook can tell the API caller`);
+      }
       emitWebhook(this.manifest, { type: "recording.notice_failed" });
     }
   }
@@ -252,7 +255,6 @@ export class MeetSession {
       m.endedAt = Date.now();
       m.error = `nothing was recorded (${end ? `${end.reason}${end.detail ? `: ${end.detail}` : ""}` : "the recorder lost this recording"})`;
       await this.save();
-      await this.email(notRecordedMail({ title: m.meet.title, code: this.code, end }));
       emitWebhook(m, { type: "recording.failed" });
       log.warn(`Google Meet recording ${m.id} ended without audio: ${m.error}`);
       return;
@@ -287,16 +289,31 @@ export class MeetSession {
       saveLocal(this.manifest);
     }
   }
+}
 
-  /** Emails the person who started the recording (never in webhook mode); a failed email is logged, never fatal. */
-  private async email(mail: Mail): Promise<void> {
-    const to = emailStarter(this.manifest);
-    if (!to) return;
-    try {
-      await sendEmail({ to, ...mail });
-    } catch (err) {
-      log.error(`could not email ${to} about Google Meet recording ${this.id}`, err);
-    }
+/** Why a Google Meet recording ended, in Thai, for people (endReason); endCode is the same for machines. */
+function describeMeetEnd(reason: EndReason | undefined): string {
+  switch (reason) {
+    case "stopped":
+      return "มีคนกดหยุดบันทึก";
+    case "alone":
+      return "ไม่มีผู้เข้าร่วมคนอื่นอยู่ในห้องแล้ว";
+    case "removed":
+      return "บอทถูกนำออกจากห้อง Google Meet";
+    case "meeting_ended":
+      return "การประชุม Google Meet จบแล้ว";
+    case "max_duration":
+      return `บันทึกครบเวลาสูงสุด ${config().MEET_MAX_DURATION_MIN} นาที`;
+    case "not_admitted":
+      return "ไม่มีใครรับบอทเข้าห้อง";
+    case "denied":
+      return "บอทไม่ได้รับอนุญาตให้เข้าห้อง";
+    case "auth_expired":
+      return "บัญชี Google ของบอทหมดอายุการเข้าสู่ระบบ";
+    case "join_failed":
+      return "หน้า Google Meet ไม่มีปุ่มเข้าร่วม";
+    default:
+      return "เครื่องบันทึก Google Meet หยุดทำงานโดยไม่คาดคิด";
   }
 }
 

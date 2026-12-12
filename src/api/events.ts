@@ -21,7 +21,6 @@ export interface RecordingView {
   stopping: boolean;
   meetCode: string;
   title: string;
-  delivery: "email" | "webhook";
   /** ISO time: when the start was asked, then (once audio capture began) when capture started. */
   startedAt: string;
   endedAt?: string;
@@ -43,8 +42,8 @@ function stateOf(m: MeetManifest, live?: { state: RecordingState }): ApiState {
 }
 
 /**
- * The one shape of a recording for API answers and webhook bodies. Never the PIN, the transcript, the full
- * summary, audio links, or recipient addresses (Decision 7).
+ * The one shape of a recording for API answers and webhook bodies, built field by field: never the transcript,
+ * the full summary, audio links, or what older manifests still hold (a PIN hash, recipient addresses).
  */
 export function recordingView(m: MeetManifest, live?: { state: RecordingState; stopping: boolean }, summaryShort?: string): RecordingView {
   const api = m.meet.api!;
@@ -58,7 +57,6 @@ export function recordingView(m: MeetManifest, live?: { state: RecordingState; s
     stopping: live?.stopping ?? false,
     meetCode: m.meet.code,
     title: m.meet.title,
-    delivery: api.delivery,
     startedAt: iso(m.startedAt)!,
     endedAt: iso(m.endedAt),
     endCode: m.endCode,

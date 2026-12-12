@@ -3,10 +3,9 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { dataDir, fakeMeetRecorder, flush, mockEmail, mockOpenRouter, mockR2, mockWebhooks, r2, r2Text, sentWebhooks } from "../test/setup.js";
+import { dataDir, fakeMeetRecorder, flush, mockOpenRouter, mockR2, mockWebhooks, r2, r2Text, sentWebhooks } from "../test/setup.js";
 
 mockR2();
-mockEmail();
 mockWebhooks();
 const worker = fakeMeetRecorder();
 const recorderFetch = globalThis.fetch;
@@ -72,7 +71,7 @@ async function record(ownerId: string, o: { nothingRecorded?: boolean } = {}): P
   const started = await app.request("/api/v1/recordings", {
     method: "POST",
     headers: { authorization: SERVICE, "content-type": "application/json" },
-    body: JSON.stringify({ meetUrl: "https://meet.google.com/abc-defg-hij", ownerId, delivery: { mode: "webhook" } }),
+    body: JSON.stringify({ meetUrl: "https://meet.google.com/abc-defg-hij", ownerId }),
   });
   assert.equal(started.status, 201);
   const { id } = await started.json();
@@ -249,7 +248,7 @@ function seed(o: { client?: string; ownerId?: string; startedAt: number; endedAt
   const m = {
     id, startedAt: o.startedAt, endedAt: o.endedAt, heartbeatAt: o.startedAt, status: o.status ?? "done", endCode: "alone",
     participants: { meet: { displayName: "เสียงรวมจาก Google Meet", utterances: [], segments: [0], uploaded: [0] } },
-    meet: { url: "https://meet.google.com/abc-defg-hij", code: "abc-defg-hij", title: "Weekly", trigger: "api", recipients: [], api: { client, ownerId, metadata: {}, delivery: "webhook" } },
+    meet: { url: "https://meet.google.com/abc-defg-hij", code: "abc-defg-hij", title: "Weekly", trigger: "api", api: { client, ownerId, metadata: {} } },
     usage: o.usage,
   };
   r2.set(keys.manifest(id), Buffer.from(JSON.stringify(m)));

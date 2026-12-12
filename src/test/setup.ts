@@ -1,12 +1,11 @@
 /**
- * Shared test setup: environment, an in-memory R2, and a scripted OpenRouter.
+ * Shared test setup: environment, an in-memory R2, a scripted OpenRouter, and fake webhook and recorder endpoints.
  * Nothing in the tests talks to Discord, Cloudflare or OpenRouter.
  */
 import { mock } from "node:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Email } from "../email/send.js";
 import type { RecordingJob, RecordingStatus } from "../meet/protocol.js";
 
 export const dataDir = mkdtempSync(join(tmpdir(), "meeting-bot-test-"));
@@ -27,8 +26,6 @@ Object.assign(process.env, {
   MEET_RECORDER_URL: "https://meet-recorder.example.com",
   MEET_RECORDER_TOKEN: "m".repeat(40),
   MEET_AUTH_STATE_FILE: join(dataDir, "meet-auth.json"),
-  RESEND_API_KEY: `re_${"e".repeat(40)}`,
-  EMAIL_FROM: "minutes@example.com",
   API_KEYS: `service:${"k".repeat(40)},ops:${"o".repeat(40)}`,
   // The example secret of the Standard Webhooks specification: a public test value.
   WEBHOOK_SECRET: "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw",
@@ -77,24 +74,6 @@ export function mockR2(opts: { failPuts?: (key: string) => boolean; failLists?: 
       listObjects: async (prefix: string, limit: number, cursor?: string) => {
         if (opts.failLists?.()) throw new Error("R2 unavailable");
         return listPage(prefix, limit, cursor);
-      },
-    },
-  });
-}
-
-/** Emails "sent" through the fake sender, oldest first. */
-export const sentEmails: Email[] = [];
-
-/**
- * Replaces the Resend email sender. Call before importing code that sends email.
- * `fail` makes sends to matching addresses throw like a refused send.
- */
-export function mockEmail(opts: { fail?: (to: string) => boolean } = {}): void {
-  mock.module(new URL("../email/send.js", import.meta.url).href, {
-    namedExports: {
-      sendEmail: async (e: Email) => {
-        if (opts.fail?.(e.to)) throw new Error(`email to ${e.to} failed: HTTP 400 validation_error: Invalid \`to\` field.`);
-        sentEmails.push(e);
       },
     },
   });

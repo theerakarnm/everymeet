@@ -65,13 +65,14 @@ export interface ApiOwner {
   client: string;
   ownerId: string;
   metadata: Record<string, string>;
-  /** "email": the engine emails as for web starts; "webhook": no email at all. */
-  delivery: "email" | "webhook";
   /** Where this recording's webhooks go; none when unset. */
   webhookUrl?: string;
 }
 
-/** Which Google Meet call is recorded, for whom, and who gets the minutes. */
+/**
+ * Which Google Meet call is recorded and for whom. Manifests of older builds also hold startedBy, recipients,
+ * api.delivery and a PIN hash; nothing reads them, and no answer or webhook may copy them.
+ */
 export interface MeetInfo {
   url: string;
   code: string;
@@ -79,14 +80,11 @@ export interface MeetInfo {
   title: string;
   /** New recordings start only over the API; older builds also started them from the /meet page and calendar invitations. */
   trigger: "calendar" | "web" | "api";
-  /** The API's delivery.starter (older builds: calendar organizer or web starter); failure emails go here. Absent for API recordings in webhook mode. */
-  startedBy?: string;
-  /** Who gets the minutes by email: lowercase, unique, includes startedBy when set, never the bot account. */
-  recipients: string[];
+  /** Absent on recordings of older builds that started from the /meet page or a calendar invitation. */
   api?: ApiOwner;
 }
 
-/** A Google Meet recording (one mixed track); its minutes are emailed unless it reports by webhook only. */
+/** A Google Meet recording (one mixed track); it reports by webhook. */
 export interface MeetManifest extends ManifestBase {
   meet: MeetInfo;
   /** Epoch ms the start was asked for; startedAt later becomes the capture start. */
@@ -94,9 +92,6 @@ export interface MeetManifest extends ManifestBase {
   /** Why it ended, for machines (the API); endReason is the Thai text for people. */
   endCode?: EndReason | "recorder_lost";
 }
-
-/** Who gets failure and consent emails: the starter, unless the recording reports by webhook only. */
-export const emailStarter = (m: MeetManifest): string | undefined => (m.meet.api?.delivery === "webhook" ? undefined : m.meet.startedBy);
 
 export type Manifest = DiscordManifest | MeetManifest;
 

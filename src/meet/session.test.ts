@@ -1,15 +1,14 @@
 /**
  * The bot side of a Google Meet recording, driven through a scripted meet-recorder Worker
- * with the clock under test control. R2 is in memory; emails go to the fake sender.
+ * with the clock under test control. R2 is in memory; webhooks stay in the outbox.
  */
 import { afterEach, beforeEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { dataDir, FAKE_MEET_AUTH, fakeMeetRecorder, flush, mockEmail, mockR2, r2, sentEmails } from "../test/setup.js";
+import { dataDir, FAKE_MEET_AUTH, fakeMeetRecorder, flush, mockR2, r2 } from "../test/setup.js";
 
 mockR2();
-mockEmail();
 const worker = fakeMeetRecorder();
 const { MeetSession, MeetRefused, activeMeets } = await import("./session.js");
 const { keys } = await import("../storage/keys.js");
@@ -19,18 +18,18 @@ const { pendingWebhooks } = await import("../api/outbox.js");
 const MIN = 60_000;
 const NOW = Date.UTC(2026, 9, 12, 3, 0, 0);
 const MEET = { url: "https://meet.google.com/abc-defg-hij", code: "abc-defg-hij" };
-const ALICE = "alice@example.com";
+const API_WEBHOOK = { client: "service", ownerId: "team-1", metadata: { plan: "pro" }, webhookUrl: "https://service.example.com/hooks/everymeet" };
 
-function harness(meet = MEET, startedBy = ALICE) {
+function harness(meet = MEET) {
   const finished: any[] = [];
   const onFinished = (m: any) => void finished.push(structuredClone(m));
-  const info = { ...meet, title: "Weekly standup", trigger: "web" as const, startedBy, recipients: ["bob@example.com", startedBy] };
+  const info = { ...meet, title: "Weekly standup", trigger: "api" as const, api: API_WEBHOOK };
   const start = () => MeetSession.start(info, onFinished);
   return { finished, onFinished, start };
 }
 const remote = (id: string) => worker.recordings.get(id)!;
 const stored = (id: string) => JSON.parse(r2.get(keys.manifest(id))!.toString());
-const mailsTo = (to: string) => sentEmails.filter((e) => e.to === to);
+const hooksFor = (id: string) => pendingWebhooks().map((e) => JSON.parse(e.body)).filter((b) => b.data.id === id);
 const advance = async (ms: number) => {
   mock.timers.tick(ms);
   await flush(20); // a poll goes through fetch, Response.json() and the R2 mock
@@ -39,7 +38,6 @@ const advance = async (ms: number) => {
 beforeEach(() => {
   worker.down = false;
   worker.failStart = false;
-  sentEmails.length = 0;
   mock.timers.enable({ apis: ["setInterval", "Date"], now: NOW });
 });
 afterEach(async () => {
@@ -66,9 +64,8 @@ test("starting sends the link, the session file and the timings to the recorder,
   assert.deepEqual(JSON.parse(raw).meet, {
     ...MEET,
     title: "Weekly standup",
-    trigger: "web",
-    startedBy: ALICE,
-    recipients: [ALICE, "bob@example.com"],
+    trigger: "api",
+    api: API_WEBHOOK,
   });
   assert.equal(JSON.parse(raw).guildId, undefined);
   assert.ok(!raw.includes("fake-session-cookie"), "the bot account session never reaches R2");
@@ -84,7 +81,7 @@ test("the recorder's state is followed quietly, and when everyone left the meeti
   rec.status = { state: "recording", captureStartedAt: NOW + 40_000, consentPosted: true, segments: [] };
   await advance(5_000);
   assert.equal(s.state, "recording");
-  assert.equal(sentEmails.length, 0, "no email while things go well");
+  assert.deepEqual(hooksFor(s.id), [], "no webhook while things go well");
 
   rec.status = {
     ...rec.status,
@@ -108,14 +105,29 @@ test("the recorder's state is followed quietly, and when everyone left the meeti
   });
 });
 
-test("if the notice could not be posted in the Meet chat, the starter gets one email asking them to tell the participants", async () => {
+test("if the notice could not be posted in the Meet chat, the API caller gets recording.notice_failed once, so it can tell the participants", async () => {
   const s = await harness().start();
   remote(s.id).status = { state: "recording", captureStartedAt: NOW, consentPosted: false, segments: [] };
   await advance(15_000);
   await advance(15_000);
-  assert.equal(sentEmails.length, 1);
-  assert.equal(sentEmails[0]!.to, ALICE);
-  assert.match(sentEmails[0]!.subject, /กรุณาแจ้งผู้เข้าประชุมว่ากำลังบันทึก/);
+  assert.deepEqual(hooksFor(s.id).map((h) => h.type), ["recording.notice_failed"]);
+});
+
+test("if the notice failed and no webhook URL exists, the bot logs notice_failed_undeliverable and queues nothing", async () => {
+  const { webhookUrl: _unused, ...api } = API_WEBHOOK;
+  const errors = mock.method(console, "error", () => {});
+  try {
+    const s = await MeetSession.start({ ...MEET, title: "Weekly standup", trigger: "api" as const, api }, () => {});
+    remote(s.id).status = { state: "recording", captureStartedAt: NOW, consentPosted: false, segments: [] };
+    await advance(15_000);
+    await advance(15_000);
+    const lines = errors.mock.calls.map((c) => c.arguments.join(" ")).filter((l) => l.includes("notice_failed_undeliverable"));
+    assert.equal(lines.length, 1);
+    assert.ok(lines[0]!.includes(s.id));
+    assert.deepEqual(hooksFor(s.id), []);
+  } finally {
+    errors.mock.restore();
+  }
 });
 
 test("stop asks the recorder to leave and keeps its reason once the recorder reports the end", async () => {
@@ -167,22 +179,21 @@ test("a stop that cannot reach the recorder throws, and the recording goes on", 
   assert.equal(activeMeets.get(MEET.code), s);
 });
 
-test("a call the bot never got into is marked failed, is not processed, and the starter gets a reason-specific email", async () => {
+test("a call the bot never got into is marked failed with its end code and reason, is not processed, and reports recording.failed", async () => {
   for (const [reason, expected] of [
-    ["denied", /ไม่อนุญาตให้บอทเข้า/],
-    ["not_admitted", /ภายใน 15 นาที/],
-    ["auth_expired", /หมดอายุการเข้าสู่ระบบ.*npm run meet:login/],
-    ["stopped", /ถูกหยุดก่อนบอทเข้าห้อง/],
-    ["join_failed", /หน้า Google Meet ไม่มีปุ่มเข้าร่วม/],
+    ["denied", "บอทไม่ได้รับอนุญาตให้เข้าห้อง"],
+    ["not_admitted", "ไม่มีใครรับบอทเข้าห้อง"],
+    ["auth_expired", "บัญชี Google ของบอทหมดอายุการเข้าสู่ระบบ"],
+    ["join_failed", "หน้า Google Meet ไม่มีปุ่มเข้าร่วม"],
+    ["stopped", "มีคนกดหยุดบันทึก"],
   ] as const) {
     const h = harness();
     const s = await h.start();
     remote(s.id).status = { state: "ended", segments: [], end: { reason, leftCleanly: true } };
     await advance(15_000);
-    const mail = mailsTo(ALICE).at(-1)!;
-    assert.match(mail.text, expected, reason);
-    assert.match(mail.subject, /บันทึก Google Meet ไม่สำเร็จ - Weekly standup/, reason);
-    assert.equal(mailsTo("bob@example.com").length, 0, "failures go to the starter only");
+    assert.equal(stored(s.id).endCode, reason);
+    assert.equal(stored(s.id).endReason, expected, reason);
+    assert.deepEqual(hooksFor(s.id).map((hook) => hook.type), ["recording.failed"], reason);
     assert.equal(h.finished.length, 0, reason);
     assert.equal(stored(s.id).status, "failed", reason);
     assert.equal(activeMeets.get(MEET.code), undefined, reason);
@@ -232,18 +243,19 @@ test("LONGEST_MEET_MS is the admit timeout, the longest allowed recording, the g
   assert.equal(LONGEST_MEET_MS, (15 + 360 + 60) * MIN + 5_000);
 });
 
-test("the bot gives up only after the recorder's own deadline has passed, and emails the starter", async () => {
-  await harness().start();
+test("the bot gives up only after the recorder's own deadline has passed, and reports the recording lost", async () => {
+  const s = await harness().start();
   worker.down = true;
   const giveUp = (15 + 240 + 60) * MIN; // admit timeout + MEET_MAX_DURATION_MIN + GIVE_UP_GRACE_MS
   await advance(giveUp - 15_000);
   assert.ok(activeMeets.get(MEET.code), "still following");
   await advance(15_000);
   assert.equal(activeMeets.get(MEET.code), undefined);
-  assert.match(mailsTo(ALICE).at(-1)!.text, /หยุดทำงานโดยไม่คาดคิด/);
+  assert.equal(stored(s.id).endCode, "recorder_lost");
+  assert.deepEqual(hooksFor(s.id).map((h) => h.type), ["recording.failed"]);
 });
 
-test("after a bot restart a Meet recording is re-attached by its Meet code and nobody is emailed again", async () => {
+test("after a bot restart a Meet recording is re-attached by its Meet code", async () => {
   const h = harness();
   const s = await h.start();
   remote(s.id).status = { state: "recording", captureStartedAt: NOW, consentPosted: true, segments: [] };
@@ -256,7 +268,6 @@ test("after a bot restart a Meet recording is re-attached by its Meet code and n
   assert.ok(activeMeets.get(MEET.code), "re-registered");
   remote(s.id).status = { ...remote(s.id).status, state: "ended", segments: [{ index: 0, samples: SEGMENT_SAMPLES }], end: { reason: "meeting_ended", leftCleanly: true } };
   await advance(15_000);
-  assert.equal(sentEmails.length, 0);
   assert.equal(h.finished.at(-1).id, s.id);
   assert.equal(h.finished.at(-1).recovered, undefined);
 });
@@ -292,30 +303,16 @@ test("one recording per Meet call and at most two at once; refused starts reach 
   const before = worker.requests.length;
   await assert.rejects(harness().start(), (err) => err instanceof MeetRefused && err.reason === "already_recording");
   assert.equal(worker.requests.length, before, "nothing sent for a refused start");
-  await harness(other, "carol@example.com").start();
-  await assert.rejects(harness(third, "dave@example.com").start(), (err) => err instanceof MeetRefused && err.reason === "busy");
+  await harness(other).start();
+  await assert.rejects(harness(third).start(), (err) => err instanceof MeetRefused && err.reason === "busy");
   assert.equal(activeMeets.size, 2);
   remote(first.id).status = { state: "ended", segments: [], end: { reason: "denied", leftCleanly: true } };
   await advance(15_000);
-  assert.ok(await harness(third, "dave@example.com").start(), "the slot is free again");
+  assert.ok(await harness(third).start(), "the slot is free again");
 });
 
-const API_WEBHOOK = { client: "service", ownerId: "team-1", metadata: { plan: "pro" }, delivery: "webhook" as const, webhookUrl: "https://service.example.com/hooks/everymeet" };
-
-test("an API recording in webhook mode emails nobody when it fails, and keeps a machine-readable end code", async () => {
-  const s = await MeetSession.start({ ...MEET, title: "API call", trigger: "api", recipients: [], api: API_WEBHOOK }, () => {});
-  assert.deepEqual(s.manifest.meet.recipients, []);
-  remote(s.id).status = { state: "ended", segments: [], end: { reason: "not_admitted", leftCleanly: true } };
-  await advance(15_000);
-  assert.equal(stored(s.id).status, "failed");
-  assert.equal(stored(s.id).endCode, "not_admitted");
-  assert.deepEqual(sentEmails, []);
-});
-
-const hooksFor = (id: string) => pendingWebhooks().map((e) => JSON.parse(e.body)).filter((b) => b.data.id === id);
-
-test("an API recording reports a failed chat notice and its end by webhook, and emails nobody in webhook mode", async () => {
-  const s = await MeetSession.start({ ...MEET, title: "API call", trigger: "api", recipients: [], api: API_WEBHOOK }, () => {});
+test("an API recording reports a failed chat notice and its end by webhook", async () => {
+  const s = await MeetSession.start({ ...MEET, title: "API call", trigger: "api", api: API_WEBHOOK }, () => {});
   remote(s.id).status = { state: "recording", captureStartedAt: NOW + MIN, consentPosted: false, segments: [] };
   await advance(15_000);
   remote(s.id).status = {
@@ -336,9 +333,4 @@ test("an API recording reports a failed chat notice and its end by webhook, and 
   assert.equal(ended.endCode, "alone");
   assert.equal(ended.durationSeconds, 60);
   assert.equal(ended.meetCode, MEET.code);
-  for (const h of hooks) {
-    assert.equal("pin" in h.data, false);
-    assert.equal("recipients" in h.data, false);
-  }
-  assert.deepEqual(sentEmails, []);
 });
