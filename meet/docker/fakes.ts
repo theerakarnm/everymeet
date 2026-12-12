@@ -79,7 +79,7 @@ export async function fakeDockerDaemon() {
       const list = [...containers.values()].filter((c) => label in (c.config.Labels ?? {}));
       return json(200, list.map((c) => ({ Id: `id-${c.name}`, Names: [`/${c.name}`], Labels: c.config.Labels, State: c.state })));
     }
-    const c = root === "containers" && name ? containers.get(name) : undefined;
+    const c = root === "containers" && name ? (containers.get(name) ?? containers.get(name.replace(/^id-/, ""))) : undefined;
     if (!c) return json(404, { message: `No such container: ${name}` });
     if (req.method === "POST" && action === "start") {
       if (control.failStart) return json(500, { message: "failed to start" });

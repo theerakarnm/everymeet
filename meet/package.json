@@ -13,6 +13,7 @@
     "meet:login": "npm run image:local && mkdir -p auth && podman run --rm -it -p 127.0.0.1:6080:6080 -v \"$PWD/auth:/out\" meet-recorder:local login"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
     "playwright": "1.64.1"
   },
   "devDependencies": {

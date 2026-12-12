@@ -20,6 +20,9 @@ export class DockerApiError extends Error {
 }
 
 export interface RecordingContainer {
+  /** The container id; removeContainer takes it like a name. */
+  containerId: string;
+  /** The label value as found, not yet checked against the id rule. */
   recordingId: string;
   running: boolean;
 }
@@ -30,8 +33,8 @@ export interface DockerEngine {
   /** Resolves once the daemon has registered the wait; `exited` then settles with the exit code. */
   waitContainer(name: string, condition: "next-exit" | "not-running"): Promise<{ exited: Promise<number> }>;
   startContainer(name: string): Promise<void>;
-  /** Kills and removes the container; one that is already gone counts as removed. */
-  removeContainer(name: string): Promise<void>;
+  /** Kills and removes the container (by name or id); one that is already gone counts as removed. */
+  removeContainer(nameOrId: string): Promise<void>;
   listRecordingContainers(): Promise<RecordingContainer[]>;
 }
 
@@ -107,10 +110,10 @@ export function dockerEngine(socketPath: string): DockerEngine {
       const body = await expect(call("GET", `/containers/json?all=true&filters=${filters}`), [200]);
       if (!Array.isArray(body)) throw new Error("Docker API container list is not a list");
       return body.flatMap((c: unknown) => {
-        if (typeof c !== "object" || c === null || !("Labels" in c) || !("State" in c)) return [];
+        if (typeof c !== "object" || c === null || !("Id" in c) || !("Labels" in c) || !("State" in c)) return [];
         const labels = c.Labels;
         const recordingId = typeof labels === "object" && labels !== null && RECORDING_LABEL in labels ? labels[RECORDING_LABEL] : undefined;
-        return typeof recordingId === "string" ? [{ recordingId, running: c.State === "running" }] : [];
+        return typeof recordingId === "string" && typeof c.Id === "string" ? [{ containerId: c.Id, recordingId, running: c.State === "running" }] : [];
       });
     },
   };
