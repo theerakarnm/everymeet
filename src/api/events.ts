@@ -1,5 +1,6 @@
 import { config } from "../config.js";
 import { MEET_PARTICIPANT_ID, type RecordingState } from "../meet/protocol.js";
+import type { Artifact } from "../storage/artifacts.js";
 import type { MeetManifest } from "../storage/manifest.js";
 import type { UsageCounters } from "../pipeline/usage.js";
 import { logger } from "../util/log.js";
@@ -72,6 +73,11 @@ export function recordingView(m: MeetManifest, live?: { state: RecordingState; s
   };
 }
 
+/** One webhook to send, with what its type adds to the Recording. */
+export type WebhookEvent =
+  | { type: "recording.notice_failed" | "recording.ended" | "recording.failed" }
+  | { type: "minutes.ready"; summaryShort: string; artifacts: readonly Artifact[] };
+
 /** What each webhook tells about usage: the model spend only once it is final. */
 const WEBHOOK_USAGE: Record<WebhookType, (u: UsageCounters | undefined) => RecordingUsage | RecordingTimes | null> = {
   "recording.notice_failed": () => null,
@@ -80,13 +86,19 @@ const WEBHOOK_USAGE: Record<WebhookType, (u: UsageCounters | undefined) => Recor
   "minutes.ready": usageView,
 };
 
+function webhookData(m: MeetManifest, e: WebhookEvent): object {
+  const usage = WEBHOOK_USAGE[e.type](m.usage);
+  if (e.type !== "minutes.ready") return { ...recordingView(m), usage };
+  return { ...recordingView(m, undefined, e.summaryShort), usage, artifacts: e.artifacts };
+}
+
 /** Queues a webhook for an API recording that has a webhook URL; other recordings are ignored. Never throws. */
-export function emitWebhook(m: MeetManifest, type: WebhookType, summaryShort?: string): void {
+export function emitWebhook(m: MeetManifest, e: WebhookEvent): void {
   const url = m.meet.api?.webhookUrl;
   if (!url) return;
   try {
-    enqueueWebhook(url, type, { ...recordingView(m, undefined, summaryShort), usage: WEBHOOK_USAGE[type](m.usage) });
+    enqueueWebhook(url, e.type, webhookData(m, e));
   } catch (err) {
-    log.error(`could not queue webhook ${type} for ${m.id}`, err);
+    log.error(`could not queue webhook ${e.type} for ${m.id}`, err);
   }
 }

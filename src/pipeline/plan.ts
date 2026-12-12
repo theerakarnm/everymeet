@@ -94,6 +94,7 @@ export function toSessionSample(chunk: Chunk, chunkSample: number): number {
 
 export interface Line {
   start: number;
+  end: number;
   userId: string;
   text: string;
 }
@@ -107,6 +108,7 @@ export function mergeLines(lines: Line[], maxJoinGap = 45 * SAMPLE_RATE): Line[]
     const prev = out.at(-1);
     if (prev && prev.userId === l.userId && l.start - lastStart <= maxJoinGap) {
       prev.text = `${prev.text} ${l.text.trim()}`;
+      prev.end = Math.max(prev.end, l.end);
     } else {
       out.push({ ...l, text: l.text.trim() });
     }
