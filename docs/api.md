@@ -51,7 +51,7 @@ Programs act on `code`; `message` is for people and may change.
 | `window_too_large` | 422 | `GET /usage` found more than 5000 recordings of the owner in or near the window; ask for a shorter window. |
 | `rate_limited` | 429 | Too many requests; see `Retry-After`. |
 | `internal_error` | 500 | Something went wrong in the engine; try again. |
-| `busy` | 503 | The engine already runs its maximum of Google Meet recordings (`MAX_CONCURRENT_RECORDINGS`); `Retry-After: 60`. |
+| `busy` | 503 | The engine already runs its maximum of Google Meet recordings (`MAX_CONCURRENT_RECORDINGS`), or the recorder host has no free slot; `Retry-After: 60`. |
 | `storage_unavailable` | 503 | The storage could not be written, so no recording was started; try again. |
 | `recorder_unavailable` | 503 | The recorder could not be started or reached; try again. |
 
