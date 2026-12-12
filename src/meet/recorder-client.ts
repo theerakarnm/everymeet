@@ -1,7 +1,7 @@
 import { config } from "../config.js";
 import type { RecordingJob, RecordingStatus } from "./protocol.js";
 
-/** HTTPS client for the meet-recorder Worker (meet/worker). */
+/** HTTP client for the Meet recorder: the Worker (meet/worker) or the docker recorder (meet/docker). */
 
 async function call(method: "GET" | "POST", path: string, body?: unknown): Promise<Response> {
   const c = config();

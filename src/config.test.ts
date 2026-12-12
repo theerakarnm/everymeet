@@ -127,3 +127,18 @@ test("at most 2 Google Meet recordings run at once unless MAX_CONCURRENT_RECORDI
     assert.match(errorOf({ ...withApi, MAX_CONCURRENT_RECORDINGS: bad }), /Invalid environment configuration[\s\S]*MAX_CONCURRENT_RECORDINGS/, bad);
   }
 });
+
+test("RECORDER_BACKEND is cloudflare unless set to docker, which points MEET_RECORDER_URL at the compose recorder, and any other value stops the boot", () => {
+  const meet = { ...base, MEET_RECORDER_TOKEN: "m".repeat(40), API_KEYS: `service:${KEY}` };
+  const cloudflare = parseConfig({ ...base, ...discord });
+  assert.equal(cloudflare.RECORDER_BACKEND, "cloudflare");
+  assert.equal(cloudflare.MEET_RECORDER_URL, undefined, "Google Meet stays off");
+  const docker = parseConfig({ ...meet, RECORDER_BACKEND: "docker" });
+  assert.equal(docker.RECORDER_BACKEND, "docker");
+  assert.equal(docker.MEET_RECORDER_URL, "http://meet-recorder:8788");
+  assert.equal(parseConfig({ ...meet, RECORDER_BACKEND: "docker", MEET_RECORDER_URL: "http://recorder.internal:9000" }).MEET_RECORDER_URL, "http://recorder.internal:9000");
+  assert.match(errorOf({ ...meet, RECORDER_BACKEND: "docker", MEET_RECORDER_TOKEN: "" }), /MEET_RECORDER_TOKEN: set MEET_RECORDER_URL and MEET_RECORDER_TOKEN together/);
+  const bad = errorOf({ ...base, ...discord, RECORDER_BACKEND: "kubernetes-mock" });
+  assert.match(bad, /Invalid environment configuration[\s\S]*RECORDER_BACKEND/);
+  assert.ok(!bad.includes("kubernetes-mock"), "the value is never echoed");
+});
