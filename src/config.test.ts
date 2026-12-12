@@ -29,7 +29,8 @@ test("an engine with only the API needs no Discord app and no email sender, and 
   const apiOnly = parseConfig({ ...base, ...recorder, API_KEYS: `service:${KEY}` });
   assert.equal(apiEnabled(apiOnly), true);
   assert.match(errorOf({ ...base, ...recorder }), /API_KEYS: MEET_RECORDER_URL is set but API_KEYS is empty; set API_KEYS or unset MEET_RECORDER_URL/);
-  assert.match(errorOf({ ...base, API_KEYS: `service:${KEY}` }), /API_KEYS: the API starts Google Meet recordings/);
+  assert.match(errorOf({ ...base, API_KEYS: `service:${KEY}` }), /API_KEYS: the API starts recordings: set MEET_RECORDER_URL and MEET_RECORDER_TOKEN, or DISCORD_TOKEN/);
+  assert.equal(errorOf({ ...base, ...discord, API_KEYS: `service:${KEY}` }), "", "an API that records only Discord is fine");
   assert.match(errorOf(base), /nothing to run/);
   assert.equal(errorOf({ ...base, DISCORD_TOKEN: "x", DISCORD_CLIENT_ID: "x" }), "", "a Discord-only engine is fine");
   assert.match(errorOf({ ...base, DISCORD_TOKEN: "x" }), /set DISCORD_TOKEN and DISCORD_CLIENT_ID together/);

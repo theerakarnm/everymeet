@@ -149,6 +149,7 @@ npm run dev
 | `/end` | anyone | stops, processes, posts minutes |
 
 Google Meet calls are recorded over the HTTP API, not from Discord (see below).
+A Discord voice channel can also be recorded over the API (`"platform": "discord"` in `POST /api/v1/recordings`, see [docs/api.md](docs/api.md)); its minutes then go by webhook instead of a channel post.
 
 One recording per server at a time.
 

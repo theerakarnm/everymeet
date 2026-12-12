@@ -5,7 +5,8 @@ import { z } from "zod";
 import { config } from "../config.js";
 import { parseMeetUrl } from "../meet/meet-url.js";
 import { RecorderBusy } from "../meet/recorder-client.js";
-import { activeMeets, LONGEST_MEET_MS, MeetRefused, StorageUnavailable, type MeetSession, type StartMeet } from "../meet/session.js";
+import { activeSessions, DiscordRefused, type DiscordRefusal, type MeetingSession, type StartDiscord } from "../recorder/session.js";
+import { activeMeets, LONGEST_MEET_MS, MeetRefused, type MeetSession, type StartMeet } from "../meet/session.js";
 import { transcriptEntrySchema, type TranscriptEntry } from "../pipeline/transcribe.js";
 import { listPrefix } from "../pipeline/usage.js";
 import { artifactsOf } from "../storage/artifacts.js";
@@ -18,6 +19,7 @@ import { newSessionId, SESSION_ID_RE } from "../util/pin.js";
 import { clientIp } from "../web/client-ip.js";
 import { RateLimit } from "../web/rate-limit.js";
 import { findClient } from "./clients.js";
+import { StorageUnavailable } from "./owner-index.js";
 import {
   bodyHash,
   claimIdempotencyKey,
@@ -45,8 +47,11 @@ const instant = z.iso.datetime({ offset: true });
 
 export type ApiEnv = { Variables: { client: string } };
 
-const startBody = z.strictObject({
-  meetUrl: z.string().max(300),
+/** Discord ids are snowflakes: 17 to 20 digits. */
+const snowflake = z.string().regex(/^\d{17,20}$/, "must be a Discord id (17 to 20 digits)");
+
+/** What every start takes, whatever the platform. */
+const commonFields = {
   title: z.string().trim().min(1).max(200).optional(),
   ownerId: z.string().regex(OWNER_RE),
   metadata: z
@@ -55,7 +60,29 @@ const startBody = z.strictObject({
     .default({}),
   webhookUrl: z.string().max(2000).optional(),
   ...optionFields,
-});
+};
+
+/** A body without platform is a Google Meet start, as before platforms existed. */
+const withDefaultPlatform = (body: unknown) =>
+  body !== null && typeof body === "object" && !Array.isArray(body) && !("platform" in body) ? { ...body, platform: "meet" } : body;
+
+const startBody = z.preprocess(
+  withDefaultPlatform,
+  z.discriminatedUnion("platform", [
+    z.strictObject({ platform: z.literal("meet"), meetUrl: z.string().max(300), ...commonFields }),
+    z.strictObject({ platform: z.literal("discord"), guildId: snowflake, channelId: snowflake, ...commonFields }),
+  ]),
+);
+type StartBody = z.infer<typeof startBody>;
+
+/** How the API starts recordings; a platform this engine does not run is left out. */
+export interface ApiDeps {
+  startMeet?: StartMeet;
+  startDiscord?: StartDiscord;
+}
+
+/** A recording in progress in this process, on either platform. */
+type LiveRecording = MeetSession | MeetingSession;
 
 export const fail = (c: Context, status: ContentfulStatusCode, code: string, message: string) => c.json({ error: { code, message } }, status);
 
@@ -63,9 +90,9 @@ export const fail = (c: Context, status: ContentfulStatusCode, code: string, mes
  * The caller's own recording, Meet or Discord: the live session first, else the local, else the stored manifest.
  * Other clients' recordings and recordings not started over the API are not found.
  */
-export async function findRecording(client: string, id: string): Promise<{ m: Manifest; api: ApiOwner; live?: MeetSession } | undefined> {
+export async function findRecording(client: string, id: string): Promise<{ m: Manifest; api: ApiOwner; live?: LiveRecording } | undefined> {
   if (!SESSION_ID_RE.test(id)) return undefined;
-  const live = [...activeMeets.values()].find((s) => s.id === id);
+  const live: LiveRecording | undefined = [...activeMeets.values(), ...activeSessions.values()].find((s) => s.id === id);
   const m = live?.manifest ?? loadLocal(id) ?? (await loadRemote(id));
   const api = m && apiOwnerOf(m);
   if (!m || api?.client !== client) return undefined;
@@ -75,7 +102,7 @@ export async function findRecording(client: string, id: string): Promise<{ m: Ma
 /** The options a start request asked for, with the engine's duration limit filled in. */
 type OptionFields = "language" | "summaryLevel" | "summaryInstructions" | "consentMessage" | "maxDurationMin";
 
-function recordingOptions(b: Pick<z.infer<typeof startBody>, OptionFields>): RecordingOptions {
+function recordingOptions(b: Pick<StartBody, OptionFields>): RecordingOptions {
   return {
     language: b.language,
     summaryLevel: b.summaryLevel,
@@ -174,17 +201,67 @@ async function usageRecordings(client: string, ownerId: string, w: UsageWindow):
 /** The storage calls of an Idempotency-Key claim. */
 const claimStorage = { putText, putTextIfAbsent, getText, deleteObject };
 
-/** Starts a Meet recording and answers 201, or answers why it could not start. */
-async function startAnswer(c: Context<ApiEnv>, client: string, code: string, start: () => Promise<MeetSession>): Promise<Response> {
-  let s: MeetSession;
+type StartTarget = { plan: (id: string, api: ApiOwner) => StartPlan } | { status: ContentfulStatusCode; error: string; message: string };
+
+/** What a start body asks to record, checked before anything is written: the platform must run here, a Meet link must parse. */
+function startTarget(deps: ApiDeps, b: StartBody): StartTarget {
+  const unavailable = (name: string) => ({ status: 400 as const, error: "platform_unavailable", message: `This engine does not record ${name}.` });
+  if (b.platform === "discord") {
+    const { startDiscord } = deps;
+    if (!startDiscord) return unavailable("Discord");
+    return {
+      plan: (id, api) => ({
+        start: () => startDiscord(id, { guildId: b.guildId, channelId: b.channelId, title: b.title, api }),
+        running: () => activeSessions.get(b.guildId),
+        place: "This Discord server",
+      }),
+    };
+  }
+  const { startMeet } = deps;
+  if (!startMeet) return unavailable("Google Meet");
+  const meet = parseMeetUrl(b.meetUrl);
+  if (!meet) return { status: 400, error: "invalid_meet_url", message: "meetUrl is not a Google Meet link like https://meet.google.com/abc-defg-hij." };
+  return {
+    plan: (id, api) => ({
+      start: () => startMeet(id, { ...meet, title: b.title ?? `Google Meet ${meet.code}`, trigger: "api", api }),
+      running: () => activeMeets.get(meet.code),
+      place: "This Google Meet call",
+    }),
+  };
+}
+
+/** One start: how to run it, and what already records the same call or server. */
+interface StartPlan {
+  start: () => Promise<LiveRecording>;
+  running: () => LiveRecording | undefined;
+  /** For the 409 message: "This Google Meet call" or "This Discord server". */
+  place: string;
+}
+
+/** Why a Discord start was refused, as the API answers it; already_recording is answered like Meet's. */
+const DISCORD_REFUSALS: Record<Exclude<DiscordRefusal, "already_recording">, { status: ContentfulStatusCode; message: string }> = {
+  guild_not_found: { status: 404, message: "The bot is not in this Discord server; invite it first." },
+  channel_not_found: { status: 404, message: "This Discord server has no channel with this channelId that the bot can see." },
+  not_voice_channel: { status: 400, message: "channelId is not a voice channel." },
+  missing_permissions: { status: 400, message: "The bot may not view or connect to this voice channel." },
+};
+
+/** Starts a recording and answers 201, or answers why it could not start. */
+async function startAnswer(c: Context<ApiEnv>, client: string, plan: StartPlan): Promise<Response> {
+  let s: LiveRecording;
   try {
-    s = await start();
+    s = await plan.start();
   } catch (err) {
-    if (err instanceof MeetRefused && err.reason === "already_recording") {
+    const already = (err instanceof MeetRefused || err instanceof DiscordRefused) && err.reason === "already_recording";
+    if (already) {
       // Only the client that runs it learns its id.
-      const running = activeMeets.get(code);
-      const own = running?.manifest.meet.api?.client === client ? running.id : undefined;
-      return c.json({ error: { code: "already_recording", message: "This Google Meet call is already being recorded.", ...(own ? { recordingId: own } : {}) } }, 409);
+      const running = plan.running();
+      const own = running && apiOwnerOf(running.manifest)?.client === client ? running.id : undefined;
+      return c.json({ error: { code: "already_recording", message: `${plan.place} is already being recorded.`, ...(own ? { recordingId: own } : {}) } }, 409);
+    }
+    if (err instanceof DiscordRefused && err.reason !== "already_recording") {
+      const refusal = DISCORD_REFUSALS[err.reason];
+      return fail(c, refusal.status, err.reason, refusal.message);
     }
     if (err instanceof StorageUnavailable) {
       log.error(`API client ${client} could not start a recording`, err);
@@ -200,9 +277,10 @@ async function startAnswer(c: Context<ApiEnv>, client: string, code: string, sta
       return fail(c, 503, "busy", "The Google Meet recorder has no free slot; try again.");
     }
     log.error(`API client ${client} could not start a recording`, err);
+    c.header("Retry-After", "60");
     return fail(c, 503, "recorder_unavailable", "The recorder could not be started; try again.");
   }
-  log.info(`API client ${client} started ${s.id} for owner ${s.manifest.meet.api?.ownerId}`);
+  log.info(`API client ${client} started ${s.id} for owner ${apiOwnerOf(s.manifest)?.ownerId}`);
   c.header("Location", `/api/v1/recordings/${s.id}`);
   return c.json(recordingView(s.manifest, s), 201);
 }
@@ -260,7 +338,7 @@ function replay(c: Context<ApiEnv>, earlier: Exclude<EarlierStart, { kind: "neve
 }
 
 /** /api/v1: Bearer API keys, per-client rate limits, JSON in and out (docs/api.md). */
-export function apiRoutes(deps: { startMeet: StartMeet }): Hono<ApiEnv> {
+export function apiRoutes(deps: ApiDeps): Hono<ApiEnv> {
   const app = new Hono<ApiEnv>();
   const perClient = new RateLimit(config().API_RATE_LIMIT_PER_MIN, 60_000);
   const badKeysPerIp = new RateLimit(30, 60_000);
@@ -301,8 +379,8 @@ export function apiRoutes(deps: { startMeet: StartMeet }): Hono<ApiEnv> {
       return fail(c, 400, "invalid_request", parsed.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; "));
     }
     const b = parsed.data;
-    const meet = parseMeetUrl(b.meetUrl);
-    if (!meet) return fail(c, 400, "invalid_meet_url", "meetUrl is not a Google Meet link like https://meet.google.com/abc-defg-hij.");
+    const target = startTarget(deps, b);
+    if ("error" in target) return fail(c, target.status, target.error, target.message);
     const hook = resolveWebhookUrl(b.webhookUrl, config());
     if ("error" in hook) {
       return fail(c, 400, hook.error, "webhookUrl must be https (http only on localhost) on WEBHOOK_URL's origin or one in WEBHOOK_ALLOWED_ORIGINS.");
@@ -313,15 +391,8 @@ export function apiRoutes(deps: { startMeet: StartMeet }): Hono<ApiEnv> {
     }
     // The id comes first: an Idempotency-Key claim names the recording before it starts.
     const id = newSessionId();
-    const start = () =>
-      startAnswer(c, client, meet.code, () =>
-        deps.startMeet(id, {
-          ...meet,
-          title: b.title ?? `Google Meet ${meet.code}`,
-          trigger: "api",
-          api: { client, ownerId: b.ownerId, metadata: b.metadata, webhookUrl: hook.url, options: recordingOptions(b) },
-        }),
-      );
+    const plan = target.plan(id, { client, ownerId: b.ownerId, metadata: b.metadata, webhookUrl: hook.url, options: recordingOptions(b) });
+    const start = () => startAnswer(c, client, plan);
     if (idempotencyKey === undefined) return start();
 
     const storageKey = claimKey(client, idempotencyKey);
@@ -400,7 +471,7 @@ export function apiRoutes(deps: { startMeet: StartMeet }): Hono<ApiEnv> {
     if (!r) return fail(c, 404, "not_found", "No such recording for this API key.");
     if (!r.live) return fail(c, 409, "not_recording", "The recording has already ended.");
     try {
-      await r.live.end("หยุดผ่าน API");
+      await r.live.requestStop("หยุดผ่าน API");
     } catch (err) {
       log.warn(`API client ${c.get("client")} could not stop ${r.m.id}`, err);
       return fail(c, 503, "recorder_unavailable", "The recorder could not be reached; it stops by itself when the call empties or reaches its time limit.");

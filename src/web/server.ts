@@ -2,13 +2,12 @@ import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { HTTPException } from "hono/http-exception";
 import { apiEnabled, config } from "../config.js";
-import { apiRoutes } from "../api/routes.js";
-import type { StartMeet } from "../meet/session.js";
+import { apiRoutes, type ApiDeps } from "../api/routes.js";
 import { logger } from "../util/log.js";
 
 const log = logger("web");
 
-export function createApp(deps: { startMeet: StartMeet }): Hono {
+export function createApp(deps: ApiDeps): Hono {
   const app = new Hono();
 
   app.use("*", async (c, next) => {
@@ -34,7 +33,7 @@ export function createApp(deps: { startMeet: StartMeet }): Hono {
   return app;
 }
 
-export function startWebServer(deps: { startMeet: StartMeet }): void {
+export function startWebServer(deps: ApiDeps): void {
   const port = config().WEB_PORT;
   serve({ fetch: createApp(deps).fetch, port });
   log.info(`HTTP server listening on :${port}`);

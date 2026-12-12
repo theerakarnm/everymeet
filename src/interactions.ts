@@ -41,7 +41,6 @@ async function handleRecord(client: Client, interaction: ChatInputCommandInterac
   await interaction.deferReply();
   try {
     await MeetingSession.start({
-      client,
       guild: interaction.guild,
       channel,
       commandChannelId: interaction.channelId,
@@ -54,12 +53,8 @@ async function handleRecord(client: Client, interaction: ChatInputCommandInterac
     return;
   }
 
-  const announcement = `I am recording the voice in channel ${channel.name}`;
-  await interaction.editReply(announcement);
-  // Also post in the voice channel's own chat so people who join later see it.
-  if (channel.id !== interaction.channelId && channel.isSendable()) {
-    channel.send(`🔴 ${announcement}`).catch(() => {});
-  }
+  // The session posts the recording notice in the voice channel's own chat.
+  await interaction.editReply(`I am recording the voice in channel ${channel.name}`);
 }
 
 async function handleEnd(interaction: ChatInputCommandInteraction<"cached">): Promise<void> {
@@ -72,7 +67,7 @@ async function handleEnd(interaction: ChatInputCommandInteraction<"cached">): Pr
     `Recording in **${session.manifest.voiceChannelName}** stopped. I'm preparing the transcript and summary ` +
       `and will post them in #${config().MINUTES_CHANNEL_NAME} (or #${config().FALLBACK_CHANNEL_NAME}).`,
   );
-  await session.end(`ended by ${interaction.member.displayName} with /end`);
+  await session.end("stopped", `ended by ${interaction.member.displayName} with /end`);
 }
 
 export async function handleInteraction(client: Client, interaction: Interaction): Promise<void> {

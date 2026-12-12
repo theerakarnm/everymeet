@@ -1,13 +1,11 @@
 import { readFileSync, rmSync } from "node:fs";
 import { emitWebhook } from "../api/events.js";
 import { optionsOf } from "../api/options.js";
+import { forgetOwnerIndex, writeOwnerIndex } from "../api/owner-index.js";
 import { config, MEET_ADMIT_TIMEOUT_MS, MEET_MAX_DURATION_LIMIT_MIN, SAMPLE_RATE, SEGMENT_SAMPLES } from "../config.js";
 import { meetingDir, saveEverywhere, saveLocal, type ApiOwner, type MeetInfo, type MeetManifest } from "../storage/manifest.js";
-import { keys } from "../storage/keys.js";
-import { deleteObject, putText } from "../storage/r2.js";
 import { emptyProcessingUsage, type UsageCounters } from "../pipeline/usage.js";
 import { logger } from "../util/log.js";
-import { sleep } from "../util/time.js";
 import { MEET_PARTICIPANT_ID, type EndReason, type RecordingState, type RecordingStatus } from "./protocol.js";
 import { recorder } from "./recorder-client.js";
 
@@ -44,13 +42,6 @@ const REFUSALS: Record<RefusalReason, () => string> = {
   already_recording: () => "this Google Meet call is already being recorded",
   busy: () => `at most ${config().MAX_CONCURRENT_RECORDINGS} Google Meet recordings run at once`,
 };
-
-/** The owner index of an API recording could not be written; nothing was sent to the recorder. */
-export class StorageUnavailable extends Error {}
-
-const OWNER_INDEX_TRIES = 3;
-/** Wait after the first and the second failed owner list write. */
-const OWNER_INDEX_BACKOFF_MS = [250, 1_000];
 
 /** A start that the limits refuse; nothing was sent to the recorder. */
 export class MeetRefused extends Error {
@@ -169,7 +160,7 @@ export class MeetSession {
    * Asks the recorder to leave the call; processing starts when it reports the end.
    * Throws when the recorder cannot be reached (it still stops by itself when the call empties or hits the limit).
    */
-  async end(reason: string): Promise<void> {
+  async requestStop(reason: string): Promise<void> {
     if (this.finishing) return;
     // Set before the await: the poll can see the end while the stop request is still on its way.
     const before = this.stopReason;
@@ -324,30 +315,6 @@ function describeMeetEnd(reason: EndReason | undefined, maxDurationMin: number):
 function checkLimits(code: string): void {
   if (activeMeets.has(code)) throw new MeetRefused("already_recording");
   if (activeMeets.size >= config().MAX_CONCURRENT_RECORDINGS) throw new MeetRefused("busy");
-}
-
-/** Retried with a short backoff because a start that cannot be listed is refused; returns the key written. */
-async function writeOwnerIndex(client: string, ownerId: string, m: MeetManifest): Promise<string> {
-  const key = keys.ownerIndex(client, ownerId, m.startedAt, m.id);
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await putText(key, "", "text/plain");
-      return key;
-    } catch (err) {
-      if (attempt === OWNER_INDEX_TRIES) throw new StorageUnavailable("the owner list could not be written", { cause: err });
-      log.warn(`owner list write for ${m.id} failed (attempt ${attempt}), retrying`, err);
-      await sleep(OWNER_INDEX_BACKOFF_MS[attempt - 1]!);
-    }
-  }
-}
-
-/** Best effort: the start's own error must reach the caller, and the list and /usage skip a leftover entry anyway. */
-async function forgetOwnerIndex(key: string): Promise<void> {
-  try {
-    await deleteObject(key);
-  } catch (err) {
-    log.warn(`could not delete the owner list entry ${key} of a start that failed`, err);
-  }
 }
 
 /**

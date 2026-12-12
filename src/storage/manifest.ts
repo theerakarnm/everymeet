@@ -9,6 +9,12 @@ import { getText, putText } from "./r2.js";
 
 export type MeetingStatus = "recording" | "processing" | "done" | "failed";
 
+/**
+ * Why a recording ended: the Meet recorder's reasons, "recorder_lost" when the engine lost the recorder (or, on
+ * Discord, restarted mid-meeting), and for Discord "not_continued" (nobody answered the continue prompt) and "shutdown".
+ */
+export type EndCode = EndReason | "recorder_lost" | "not_continued" | "shutdown";
+
 /** A stretch of one speaker's audio, in samples on the shared meeting timeline. */
 export interface Utterance {
   start: number;
@@ -33,7 +39,7 @@ interface ManifestBase {
   endedAt?: number;
   endReason?: string;
   /** Why it ended, for machines (the API); endReason is the text for people. */
-  endCode?: EndReason | "recorder_lost";
+  endCode?: EndCode;
   /** Last time the recorder was alive; used as the end time after a crash. */
   heartbeatAt: number;
   status: MeetingStatus;
@@ -63,9 +69,10 @@ export interface DiscordManifest extends ManifestBase {
   guildName: string;
   voiceChannelId: string;
   voiceChannelName: string;
-  /** Text channel where /record was used (fallback output + continue prompts). */
-  commandChannelId: string;
-  startedBy: { id: string; name: string };
+  /** Text channel where /record was used (fallback output); absent on API starts. */
+  commandChannelId?: string;
+  /** Who used /record; absent on API starts. */
+  startedBy?: { id: string; name: string };
 }
 
 /** The API client and owner of a recording started over /api/v1. */
