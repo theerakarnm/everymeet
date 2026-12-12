@@ -137,6 +137,14 @@ export class RecorderCore {
     await this.destroy(r.id, "runner exited");
   }
 
+  /** The recorder host gave up on this recording, for example because its runner never fetched the job. */
+  async fail(detail: string): Promise<void> {
+    const r = await this.p.load();
+    if (!r || r.state === "ended") return;
+    await this.finish(r, "crashed", detail);
+    await this.destroy(r.id, "crashed");
+  }
+
   async alarm(): Promise<void> {
     const r = await this.p.load();
     if (!r) return;

@@ -67,8 +67,8 @@ test("the recording containers are listed with their state, and removing one twi
   daemon.exit(containerName(id("rec3")), 0);
   const listed = await engine.listRecordingContainers();
   assert.deepEqual(listed.filter((c) => ["rec3", "rec5"].includes(c.recordingId)).sort((a, b) => a.recordingId.localeCompare(b.recordingId)), [
-    { recordingId: "rec3", running: false },
-    { recordingId: "rec5", running: true },
+    { containerId: "id-everymeet-recording-rec3", recordingId: "rec3", running: false },
+    { containerId: "id-everymeet-recording-rec5", recordingId: "rec5", running: true },
   ]);
   assert.ok(!listed.some((c) => c.recordingId === "unrelated"));
   await engine.removeContainer(containerName(id("rec5")));
