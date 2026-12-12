@@ -75,7 +75,7 @@ export interface SttResult {
   segments?: SttSegment[];
 }
 
-async function sttOnce(model: string, wavBase64: string, audioSeconds: number, meter: UsageMeter): Promise<SttResult> {
+async function sttOnce(model: string, wavBase64: string, audioSeconds: number, meter: UsageMeter, language: string): Promise<SttResult> {
   const request = (verbose: boolean) =>
     withRetry(`stt ${model}`, () =>
       post(
@@ -83,6 +83,7 @@ async function sttOnce(model: string, wavBase64: string, audioSeconds: number, m
         {
           model,
           input_audio: { data: wavBase64, format: "wav" },
+          language,
           ...USAGE_ACCOUNTING,
           ...(verbose ? { response_format: "verbose_json", timestamp_granularities: ["segment"] } : {}),
         },
@@ -106,14 +107,17 @@ async function sttOnce(model: string, wavBase64: string, audioSeconds: number, m
   return { model, text: String(json.text ?? ""), segments: segments?.length ? segments : undefined };
 }
 
-/** Transcribe a WAV clip of `audioSeconds` with the primary model, falling back to the second one. Every response received goes to `meter`. */
-export async function transcribe(wav: Buffer, audioSeconds: number, meter: UsageMeter): Promise<SttResult> {
+/**
+ * Transcribe a WAV clip of `audioSeconds` with the primary model, falling back to the second one. Every response received goes to `meter`.
+ * `language` is a BCP-47 tag; OpenRouter takes its ISO-639-1 part as a hint, and providers without hints ignore it.
+ */
+export async function transcribe(wav: Buffer, audioSeconds: number, meter: UsageMeter, language: string): Promise<SttResult> {
   const c = config();
   const data = wav.toString("base64");
   const errors: string[] = [];
   for (const model of [c.TRANSCRIBE_MODEL_PRIMARY, c.TRANSCRIBE_MODEL_FALLBACK]) {
     try {
-      return await sttOnce(model, data, audioSeconds, meter);
+      return await sttOnce(model, data, audioSeconds, meter, language.split("-")[0]!);
     } catch (err) {
       errors.push(`${model}: ${(err as Error).message}`);
       log.warn(`transcription with ${model} failed`, err);

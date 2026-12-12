@@ -1,6 +1,7 @@
 import { closeSync, openSync, readSync } from "node:fs";
 import { z } from "zod";
 import { BYTES_PER_SAMPLE, SAMPLE_RATE, config } from "../config.js";
+import { optionsOf } from "../api/options.js";
 import type { Manifest } from "../storage/manifest.js";
 import { pcmToWav } from "../util/wav.js";
 import { pLimit } from "../util/limit.js";
@@ -38,6 +39,7 @@ export interface TranscriptResult {
 /** Transcribe every speaker's own track, then interleave by time into one transcript. */
 export async function transcribeMeeting(m: Manifest, rawTracks: Record<string, string>, meter: UsageMeter): Promise<TranscriptResult> {
   const limit = pLimit(config().TRANSCRIBE_CONCURRENCY);
+  const { language } = optionsOf(m.meet?.api);
   const jobs: Promise<Line[]>[] = [];
   const models = new Set<string>();
   let failed = 0;
@@ -52,7 +54,7 @@ export async function transcribeMeeting(m: Manifest, rawTracks: Record<string, s
       jobs.push(
         limit(async () => {
           try {
-            const res = await transcribe(readChunkAudio(raw, chunk), chunk.length / SAMPLE_RATE, meter);
+            const res = await transcribe(readChunkAudio(raw, chunk), chunk.length / SAMPLE_RATE, meter, language);
             models.add(res.model);
             if (res.segments) {
               return res.segments.map((s) => {

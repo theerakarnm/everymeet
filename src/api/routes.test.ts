@@ -59,7 +59,13 @@ test("a client starts a recording, reads it, and stops it; another client can ne
   assert.deepEqual(body.metadata, { plan: "pro" });
   assert.equal("delivery" in body, false);
   const s = activeMeets.get("abc-defg-hij")!;
-  assert.deepEqual(s.manifest.meet.api, { client: "service", ownerId: "team-1", metadata: { plan: "pro" }, webhookUrl: "https://service.example.com/hooks/everymeet" });
+  assert.deepEqual(s.manifest.meet.api, {
+    client: "service",
+    ownerId: "team-1",
+    metadata: { plan: "pro" },
+    webhookUrl: "https://service.example.com/hooks/everymeet",
+    options: { language: "th", maxDurationMin: 240 },
+  });
   assert.equal(s.manifest.meet.trigger, "api");
   assert.ok(worker.recordings.has(body.id));
   assert.ok([...r2.keys()].some((k) => k.startsWith(keys.ownerPrefix("service", "team-1")) && k.endsWith(body.id)));
@@ -87,6 +93,34 @@ test("bad input is refused with a code: the body, the Meet link, and the webhook
   const ok = await start({ webhookUrl: "https://other.example.com/h" });
   assert.equal(ok.status, 201);
   assert.equal(activeMeets.get("abc-defg-hij")!.manifest.meet.api!.webhookUrl, "https://other.example.com/h");
+});
+
+test("per-recording language, summary instructions and duration limit are checked at the start, stored, and the limit reaches the recorder", async () => {
+  const codeOf = async (res: Response) => [res.status, (await res.json()).error.code];
+  for (const bad of [
+    { language: "xx" },
+    { language: "EN" },
+    { maxDurationMin: 0 },
+    { maxDurationMin: 241 },
+    { maxDurationMin: 1.5 },
+    { maxDurationMin: "30" },
+    { summaryInstructions: "a".repeat(2001) },
+    { summaryInstructions: "\u0007 " },
+  ]) {
+    assert.deepEqual(await codeOf(await start(bad)), [400, "invalid_request"], JSON.stringify(bad));
+  }
+  assert.equal(activeMeets.size, 0, "nothing was started");
+  const res = await start({ language: "en", maxDurationMin: 30, summaryInstructions: "Focus on\u0000 budget items.\nList owners." });
+  assert.equal(res.status, 201);
+  const body = await res.json();
+  assert.equal(JSON.stringify(body).includes("budget"), false, "the instructions are never in an answer");
+  assert.deepEqual(activeMeets.get("abc-defg-hij")!.manifest.meet.api!.options, {
+    language: "en",
+    summaryInstructions: "Focus on budget items.\nList owners.",
+    maxDurationMin: 30,
+  });
+  assert.equal(worker.recordings.get(body.id)!.job.maxDurationMs, 30 * 60_000);
+  assert.equal((await start({ meetUrl: "https://meet.google.com/pqr-stuv-wxy", maxDurationMin: 240, summaryInstructions: "b".repeat(2000) })).status, 201, "the bounds themselves are allowed");
 });
 
 test("the global limits answer 409 and 503", async () => {

@@ -12,7 +12,7 @@ import { markMeetSpeech } from "../meet/speech.js";
 import { MeetSession } from "../meet/session.js";
 import { buildRawTracks, encodeTracks, mixTracks, totalSamples } from "./assemble.js";
 import { transcribeMeeting, transcriptEntries } from "./transcribe.js";
-import { fullSummary, shortSummary } from "./summarize.js";
+import { fullSummary, noSpeechSummaries, shortSummary } from "./summarize.js";
 import { notifyFailure, publishMinutes } from "./publish.js";
 import { listPrefix, meterInto, prefixBytes, restartProcessingUsage, speechSecondsOf, totalBytes } from "./usage.js";
 
@@ -59,12 +59,11 @@ async function run(client: Client, m: Manifest): Promise<void> {
     m.outputs.transcript = keys.transcript(m.id);
     log.info(`${m.id}: ${t.lines.length} lines from ${t.totalChunks} requests (${t.failedChunks} failed) via ${t.modelsUsed.join(", ")}`);
 
-    // 3. Summaries (Thai).
+    // 3. Summaries, in the recording's language.
     let full: string;
     let short: string;
     if (t.lines.length === 0) {
-      full = "# สรุปการประชุม\n\nไม่พบเสียงพูดในการบันทึกนี้";
-      short = "ไม่พบเสียงพูดในการบันทึกนี้";
+      ({ full, short } = noSpeechSummaries(m));
     } else {
       full = (await fullSummary(m, t.text, meter)).text;
       short = (await shortSummary(m, full, meter)).text;

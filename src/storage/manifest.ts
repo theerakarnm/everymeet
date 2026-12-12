@@ -2,6 +2,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync, exists
 import { join } from "node:path";
 import { config } from "../config.js";
 import type { EndReason } from "../meet/protocol.js";
+import type { RecordingOptions } from "../api/options.js";
 import type { UsageCounters } from "../pipeline/usage.js";
 import { keys } from "./keys.js";
 import { getText, putText } from "./r2.js";
@@ -65,8 +66,10 @@ export interface ApiOwner {
   client: string;
   ownerId: string;
   metadata: Record<string, string>;
-  /** Where this recording's webhooks go; none when unset. */
+  /** Where this recording's webhooks go; recordings of older builds may have none. */
   webhookUrl?: string;
+  /** Absent on recordings of older builds; read through optionsOf(). */
+  options?: RecordingOptions;
 }
 
 /**

@@ -1,5 +1,6 @@
 import { readFileSync, rmSync } from "node:fs";
 import { emitWebhook } from "../api/events.js";
+import { optionsOf } from "../api/options.js";
 import { config, MEET_ADMIT_TIMEOUT_MS, MEET_MAX_DURATION_LIMIT_MIN, SAMPLE_RATE, SEGMENT_SAMPLES } from "../config.js";
 import { meetingDir, saveEverywhere, saveLocal, type ApiOwner, type MeetInfo, type MeetManifest } from "../storage/manifest.js";
 import { keys } from "../storage/keys.js";
@@ -76,7 +77,7 @@ export class MeetSession {
     readonly manifest: MeetManifest,
     private readonly onFinished: OnFinished,
   ) {
-    this.giveUpAt = manifest.startedAt + MEET_ADMIT_TIMEOUT_MS + config().MEET_MAX_DURATION_MIN * 60_000 + GIVE_UP_GRACE_MS;
+    this.giveUpAt = manifest.startedAt + MEET_ADMIT_TIMEOUT_MS + this.maxDurationMin * 60_000 + GIVE_UP_GRACE_MS;
   }
 
   /** Sends the bot into `meet`. Throws MeetRefused when a limit is reached. */
@@ -120,7 +121,7 @@ export class MeetSession {
         segmentSamples: SEGMENT_SAMPLES,
         admitTimeoutMs: MEET_ADMIT_TIMEOUT_MS,
         aloneTimeoutMs: c.EMPTY_CHANNEL_TIMEOUT_MIN * 60_000,
-        maxDurationMs: c.MEET_MAX_DURATION_MIN * 60_000,
+        maxDurationMs: s.maxDurationMin * 60_000,
       });
     } catch (err) {
       // The request may have reached the Worker even though it failed here (a timeout): make sure no bot joins.
@@ -148,6 +149,10 @@ export class MeetSession {
 
   get id(): string {
     return this.manifest.id;
+  }
+
+  private get maxDurationMin(): number {
+    return optionsOf(this.manifest.meet.api).maxDurationMin;
   }
 
   private get code(): string {
@@ -239,7 +244,7 @@ export class MeetSession {
     const m = this.manifest;
     const end = status?.end;
     const segments = status?.segments ?? [];
-    m.endReason = this.stopReason ?? describeMeetEnd(end?.reason);
+    m.endReason = this.stopReason ?? describeMeetEnd(end?.reason, this.maxDurationMin);
     m.endCode = this.stopReason ? "stopped" : (end?.reason ?? "recorder_lost");
     const usage: UsageCounters = (m.usage ??= emptyProcessingUsage());
     if (m.requestedAt !== undefined) usage.recorderSeconds = Math.round((Date.now() - m.requestedAt) / 1000);
@@ -287,7 +292,7 @@ export class MeetSession {
 }
 
 /** Why a Google Meet recording ended, in Thai, for people (endReason); endCode is the same for machines. */
-function describeMeetEnd(reason: EndReason | undefined): string {
+function describeMeetEnd(reason: EndReason | undefined, maxDurationMin: number): string {
   switch (reason) {
     case "stopped":
       return "มีคนกดหยุดบันทึก";
@@ -298,7 +303,7 @@ function describeMeetEnd(reason: EndReason | undefined): string {
     case "meeting_ended":
       return "การประชุม Google Meet จบแล้ว";
     case "max_duration":
-      return `บันทึกครบเวลาสูงสุด ${config().MEET_MAX_DURATION_MIN} นาที`;
+      return `บันทึกครบเวลาสูงสุด ${maxDurationMin} นาที`;
     case "not_admitted":
       return "ไม่มีใครรับบอทเข้าห้อง";
     case "denied":
