@@ -189,7 +189,7 @@ A second start for the same code answers 409 `already_recording`; a start over t
 
 Answers `200` with the Recording.
 Once `state` is `done` it includes `summaryShort`.
-Poll it for live state: there is no webhook for the start or for progress.
+Poll it for live state; `recording.started` tells when capture began, and there is no webhook for other progress.
 
 ## POST /recordings/{id}/stop
 
@@ -320,6 +320,7 @@ Recordings started over the API report what happened by webhook to the URL resol
 
 | Type | When |
 | --- | --- |
+| `recording.started` | Audio capture began: the bot is in the call. Sent once; not sent when the bot never got in. |
 | `recording.notice_failed` | The bot could not post the recording notice in the Meet chat. The caller MUST tell the participants that the call is recorded. |
 | `recording.ended` | Audio capture ended and processing starts. |
 | `recording.failed` | Nothing was recorded, or processing failed; `data.error` says why. |
@@ -330,6 +331,7 @@ The `usage` field of `data` depends on the type:
 
 | Type | `usage` |
 | --- | --- |
+| `recording.started` | `null`. |
 | `recording.notice_failed` | `null`. |
 | `recording.ended` | Only `recordedSeconds`, `participants`, and `recorderSeconds`; the model spend and storage are not final yet. |
 | `recording.failed` | The full usage object, with what was spent until the failure. |

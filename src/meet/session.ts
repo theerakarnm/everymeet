@@ -202,8 +202,9 @@ export class MeetSession {
         return;
       }
       if (status) this.state = status.state;
-      if (status?.state === "recording" && !this.manifest.participants[MEET_PARTICIPANT_ID]) {
-        await this.recordingStarted(status);
+      // Also when the first poll that sees the capture already sees the end: a short call still reports its start.
+      if (status?.captureStartedAt !== undefined && !this.manifest.participants[MEET_PARTICIPANT_ID]) {
+        await this.recordingStarted(status, status.captureStartedAt);
       }
       if (!status || status.state === "ended") {
         await this.finish(status);
@@ -220,8 +221,8 @@ export class MeetSession {
     }
   }
 
-  private async recordingStarted(status: RecordingStatus): Promise<void> {
-    this.manifest.startedAt = status.captureStartedAt!;
+  private async recordingStarted(status: RecordingStatus, captureStartedAt: number): Promise<void> {
+    this.manifest.startedAt = captureStartedAt;
     this.manifest.participants[MEET_PARTICIPANT_ID] = {
       displayName: MEET_SPEAKER_NAME,
       utterances: [],
@@ -229,6 +230,7 @@ export class MeetSession {
       uploaded: [],
     };
     await this.save();
+    emitWebhook(this.manifest, { type: "recording.started" });
     // The Meet chat notice is the only consent notice; if it failed, the API caller must tell people.
     if (!status.consentPosted) {
       emitWebhook(this.manifest, { type: "recording.notice_failed" });

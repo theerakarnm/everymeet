@@ -65,7 +65,7 @@ test("API start to minutes: webhooks are signed", async () => {
     await deliverDue();
     const bodies = sentWebhooks.map((w) => JSON.parse(w.body));
     // Both were queued at the same frozen instant, so their order is not defined (receivers never rely on it).
-    assert.deepEqual(bodies.map((b) => b.type).sort(), ["minutes.ready", "recording.ended"]);
+    assert.deepEqual(bodies.map((b) => b.type).sort(), ["minutes.ready", "recording.ended", "recording.started"]);
     for (const w of sentWebhooks) {
       const h = { id: w.headers["webhook-id"]!, timestamp: w.headers["webhook-timestamp"]!, signature: w.headers["webhook-signature"]! };
       assert.ok(verifyWebhook(SECRET, h, w.body, Math.floor(Date.now() / 1000)));
