@@ -50,6 +50,19 @@ export async function putText(key: string, body: string, contentType = "text/pla
   await s3().send(new PutObjectCommand({ Bucket: config().STORAGE_BUCKET, Key: key, Body: body, ContentType: contentType }));
 }
 
+/** Writes `key` only when no object has it (If-None-Match: *); false when one already did. */
+export async function putTextIfAbsent(key: string, body: string, contentType: string): Promise<boolean> {
+  try {
+    await s3().send(new PutObjectCommand({ Bucket: config().STORAGE_BUCKET, Key: key, Body: body, ContentType: contentType, IfNoneMatch: "*" }));
+    return true;
+  } catch (err) {
+    // 412: the object exists; 409: another conditional write of the same key is in flight.
+    const status = (err as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+    if (status === 412 || status === 409) return false;
+    throw err;
+  }
+}
+
 export async function deleteObject(key: string): Promise<void> {
   await s3().send(new DeleteObjectCommand({ Bucket: config().STORAGE_BUCKET, Key: key }));
 }

@@ -11,13 +11,23 @@ import { listPrefix } from "../pipeline/usage.js";
 import { artifactsOf } from "../storage/artifacts.js";
 import { keys } from "../storage/keys.js";
 import { loadLocal, loadRemote, type ApiOwner, type MeetManifest } from "../storage/manifest.js";
-import { deleteObject, getText, listKeys, listObjects, presign, putText } from "../storage/r2.js";
+import { deleteObject, getText, listKeys, listObjects, presign, putText, putTextIfAbsent } from "../storage/r2.js";
 import { pLimit } from "../util/limit.js";
 import { logger } from "../util/log.js";
-import { SESSION_ID_RE } from "../util/pin.js";
+import { newSessionId, SESSION_ID_RE } from "../util/pin.js";
 import { clientIp } from "../web/client-ip.js";
 import { RateLimit } from "../web/rate-limit.js";
 import { findClient } from "./clients.js";
+import {
+  bodyHash,
+  claimIdempotencyKey,
+  claimKey,
+  releaseIdempotencyKey,
+  retakeIdempotencyKey,
+  STALE_CLAIM_MS,
+  validIdempotencyKey,
+  type ClaimOutcome,
+} from "./idempotency.js";
 import { optionFields, type RecordingOptions } from "./options.js";
 import { deleteRecording } from "./delete.js";
 import { recordingView, type RecordingView } from "./events.js";
@@ -158,6 +168,94 @@ async function usageRecordings(client: string, ownerId: string, w: UsageWindow):
   return [...kept, ...deleted.filter((t) => !keptIds.has(t.id))];
 }
 
+/** The storage calls of an Idempotency-Key claim. */
+const claimStorage = { putText, putTextIfAbsent, getText, deleteObject };
+
+/** Starts a Meet recording and answers 201, or answers why it could not start. */
+async function startAnswer(c: Context<ApiEnv>, client: string, code: string, start: () => Promise<MeetSession>): Promise<Response> {
+  let s: MeetSession;
+  try {
+    s = await start();
+  } catch (err) {
+    if (err instanceof MeetRefused && err.reason === "already_recording") {
+      // Only the client that runs it learns its id.
+      const running = activeMeets.get(code);
+      const own = running?.manifest.meet.api?.client === client ? running.id : undefined;
+      return c.json({ error: { code: "already_recording", message: "This Google Meet call is already being recorded.", ...(own ? { recordingId: own } : {}) } }, 409);
+    }
+    if (err instanceof StorageUnavailable) {
+      log.error(`API client ${client} could not start a recording`, err);
+      c.header("Retry-After", "60");
+      return fail(c, 503, "storage_unavailable", "The storage is not reachable, so no recording was started; try again.");
+    }
+    if (err instanceof MeetRefused) {
+      c.header("Retry-After", "60");
+      return fail(c, 503, "busy", `At most ${config().MAX_CONCURRENT_RECORDINGS} Google Meet recordings run at once.`);
+    }
+    if (err instanceof RecorderBusy) {
+      c.header("Retry-After", "60");
+      return fail(c, 503, "busy", "The Google Meet recorder has no free slot; try again.");
+    }
+    log.error(`API client ${client} could not start a recording`, err);
+    return fail(c, 503, "recorder_unavailable", "The recorder could not be started; try again.");
+  }
+  log.info(`API client ${client} started ${s.id} for owner ${s.manifest.meet.api?.ownerId}`);
+  c.header("Location", `/api/v1/recordings/${s.id}`);
+  return c.json(recordingView(s.manifest, s), 201);
+}
+
+/** What became of the earlier start that holds an Idempotency-Key. */
+type EarlierStart =
+  | { kind: "recording"; found: NonNullable<Awaited<ReturnType<typeof findRecording>>> }
+  | { kind: "deleted" }
+  /** No manifest yet, but the start may still be running. */
+  | { kind: "starting" }
+  /** No manifest long after the claim: the engine stopped between the claim and the start, or could not give the key back. */
+  | { kind: "never_ran" };
+
+/** Whether the caller's recording `id` of `ownerId` was deleted after `since`: a delete leaves its usage tombstone. */
+async function wasDeleted(client: string, ownerId: string, id: string, since: number): Promise<boolean> {
+  let cursor: string | undefined;
+  do {
+    const page = await listKeys(keys.usageTombstonePrefix(client, ownerId), 1000, cursor);
+    for (const entry of page.keys.map(keys.usageTombstoneEntry)) {
+      if (entry.id === id) return true;
+      // Newest end first: the rest ended before the claim, so none is this recording.
+      if (entry.endedAt < since) return false;
+    }
+    cursor = page.cursor;
+  } while (cursor);
+  return false;
+}
+
+/** Looks up the recording an earlier start with the same key and body named; the same body means the same ownerId. */
+async function earlierStart(client: string, ownerId: string, claim: { recordingId: string; createdAt: number }, now: number): Promise<EarlierStart> {
+  const found = await findRecording(client, claim.recordingId);
+  if (found) return { kind: "recording", found };
+  if (await wasDeleted(client, ownerId, claim.recordingId, claim.createdAt)) return { kind: "deleted" };
+  return now - claim.createdAt < STALE_CLAIM_MS ? { kind: "starting" } : { kind: "never_ran" };
+}
+
+/** The answer to a start whose Idempotency-Key an earlier start with the same body holds. */
+function replay(c: Context<ApiEnv>, earlier: Exclude<EarlierStart, { kind: "never_ran" }>): Response {
+  switch (earlier.kind) {
+    case "starting":
+      return fail(c, 409, "in_progress", "A start with this Idempotency-Key is still running; ask again in a moment.");
+    case "deleted":
+      return fail(c, 404, "not_found", "The recording that this Idempotency-Key started no longer exists.");
+    case "recording": {
+      const { m, live } = earlier.found;
+      c.header("Idempotent-Replayed", "true");
+      c.header("Location", `/api/v1/recordings/${m.id}`);
+      return c.json(recordingView(m, live), 200);
+    }
+    default: {
+      const unreachable: never = earlier;
+      throw new Error(`Unhandled earlier start: ${String(unreachable)}`);
+    }
+  }
+}
+
 /** /api/v1: Bearer API keys, per-client rate limits, JSON in and out (docs/api.md). */
 export function apiRoutes(deps: { startMeet: StartMeet }): Hono<ApiEnv> {
   const app = new Hono<ApiEnv>();
@@ -186,8 +284,15 @@ export function apiRoutes(deps: { startMeet: StartMeet }): Hono<ApiEnv> {
     await next();
   });
 
+  /** Keys (as stored) whose start in this process holds the claim and has not answered yet. */
+  const claimedStarts = new Set<string>();
+
   app.post("/recordings", async (c) => {
     const client = c.get("client");
+    const idempotencyKey = c.req.header("idempotency-key");
+    if (idempotencyKey !== undefined && !validIdempotencyKey(idempotencyKey)) {
+      return fail(c, 400, "invalid_request", "Idempotency-Key must be 1 to 255 printable ASCII characters.");
+    }
     const parsed = startBody.safeParse(await c.req.json().catch(() => undefined));
     if (!parsed.success) {
       return fail(c, 400, "invalid_request", parsed.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; "));
@@ -203,40 +308,56 @@ export function apiRoutes(deps: { startMeet: StartMeet }): Hono<ApiEnv> {
     if (!hook.url) {
       return fail(c, 400, "invalid_request", "A start needs a webhook URL: send webhookUrl, or set WEBHOOK_URL on the engine.");
     }
-    let s: MeetSession;
+    // The id comes first: an Idempotency-Key claim names the recording before it starts.
+    const id = newSessionId();
+    const start = () =>
+      startAnswer(c, client, meet.code, () =>
+        deps.startMeet(id, {
+          ...meet,
+          title: b.title ?? `Google Meet ${meet.code}`,
+          trigger: "api",
+          api: { client, ownerId: b.ownerId, metadata: b.metadata, webhookUrl: hook.url, options: recordingOptions(b) },
+        }),
+      );
+    if (idempotencyKey === undefined) return start();
+
+    const storageKey = claimKey(client, idempotencyKey);
+    const hash = bodyHash(b);
+    const storageUnavailable = (err: unknown) => {
+      log.error(`API client ${client} could not claim an Idempotency-Key`, err);
+      c.header("Retry-After", "60");
+      return fail(c, 503, "storage_unavailable", "The storage is not reachable, so no recording was started; try again.");
+    };
+    let outcome: ClaimOutcome;
     try {
-      s = await deps.startMeet({
-        ...meet,
-        title: b.title ?? `Google Meet ${meet.code}`,
-        trigger: "api",
-        api: { client, ownerId: b.ownerId, metadata: b.metadata, webhookUrl: hook.url, options: recordingOptions(b) },
-      });
+      outcome = await claimIdempotencyKey(claimStorage, storageKey, hash, id, Date.now());
     } catch (err) {
-      if (err instanceof MeetRefused && err.reason === "already_recording") {
-        // Only the client that runs it learns its id.
-        const running = activeMeets.get(meet.code);
-        const own = running?.manifest.meet.api?.client === client ? running.id : undefined;
-        return c.json({ error: { code: "already_recording", message: "This Google Meet call is already being recorded.", ...(own ? { recordingId: own } : {}) } }, 409);
-      }
-      if (err instanceof StorageUnavailable) {
-        log.error(`API client ${client} could not start a recording`, err);
-        c.header("Retry-After", "60");
-        return fail(c, 503, "storage_unavailable", "The storage is not reachable, so no recording was started; try again.");
-      }
-      if (err instanceof MeetRefused) {
-        c.header("Retry-After", "60");
-        return fail(c, 503, "busy", `At most ${config().MAX_CONCURRENT_RECORDINGS} Google Meet recordings run at once.`);
-      }
-      if (err instanceof RecorderBusy) {
-        c.header("Retry-After", "60");
-        return fail(c, 503, "busy", "The Google Meet recorder has no free slot; try again.");
-      }
-      log.error(`API client ${client} could not start a recording`, err);
-      return fail(c, 503, "recorder_unavailable", "The recorder could not be started; try again.");
+      return storageUnavailable(err);
     }
-    log.info(`API client ${client} started ${s.id} for owner ${b.ownerId}`);
-    c.header("Location", `/api/v1/recordings/${s.id}`);
-    return c.json(recordingView(s.manifest, s), 201);
+    if (outcome.kind === "reused") {
+      return fail(c, 422, "idempotency_key_reused", "This Idempotency-Key was used with a different body in the last 24 hours.");
+    }
+    if (outcome.kind === "replay") {
+      const earlier: EarlierStart = claimedStarts.has(storageKey) ? { kind: "starting" } : await earlierStart(client, b.ownerId, outcome, Date.now());
+      if (earlier.kind !== "never_ran") return replay(c, earlier);
+      // Checked again after the reads: of two retries of a start that never ran, only the first takes the key over.
+      if (claimedStarts.has(storageKey)) return replay(c, { kind: "starting" });
+    }
+    claimedStarts.add(storageKey);
+    try {
+      if (outcome.kind === "replay") {
+        try {
+          await retakeIdempotencyKey(claimStorage, storageKey, hash, id, Date.now());
+        } catch (err) {
+          return storageUnavailable(err);
+        }
+      }
+      const res = await start();
+      if (res.status !== 201) await releaseIdempotencyKey(claimStorage, storageKey);
+      return res;
+    } finally {
+      claimedStarts.delete(storageKey);
+    }
   });
 
   app.get("/recordings/:id", async (c) => {

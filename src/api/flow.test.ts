@@ -29,7 +29,7 @@ const { SAMPLE_RATE } = await import("../config.js");
 const NOW = Date.UTC(2026, 10, 21, 3, 0, 0);
 const SECRET = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
 let processing: Promise<void> | undefined;
-const app = createApp({ startMeet: (meet) => MeetSession.start(meet, (m) => { processing = processMeeting({} as any, m); }) });
+const app = createApp({ startMeet: (id, meet) => MeetSession.start(id, meet, (m) => { processing = processMeeting({} as any, m); }) });
 const auth = { authorization: `Bearer ${"k".repeat(40)}`, "content-type": "application/json" };
 
 test("API start to minutes: webhooks are signed", async () => {

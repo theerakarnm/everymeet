@@ -39,6 +39,8 @@ export const keys = {
   usageTombstone: (client: string, ownerId: string, endedAt: number, id: string) =>
     `usage-tombstones/${client}/${ownerId}/${newestFirst(endedAt)}-${id}.json`,
   usageTombstonePrefix: (client: string, ownerId: string) => `usage-tombstones/${client}/${ownerId}/`,
+  /** What a start with an Idempotency-Key did, under the SHA-256 of the key (never the key itself). */
+  idempotency: (client: string, keyHash: string) => `idempotency/${client}/${keyHash}.json`,
   /** The end time and recording id back out of a usageTombstone key. */
   usageTombstoneEntry: (key: string) => {
     const { at, id } = timeAndId(key, ".json");

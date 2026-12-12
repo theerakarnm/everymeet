@@ -16,6 +16,7 @@ const { MeetSession, MeetRefused, activeMeets } = await import("./session.js");
 const { keys } = await import("../storage/keys.js");
 const { SAMPLE_RATE, SEGMENT_SAMPLES, MEET_ADMIT_TIMEOUT_MS, MEET_MAX_DURATION_LIMIT_MIN } = await import("../config.js");
 const { pendingWebhooks } = await import("../api/outbox.js");
+const { newSessionId } = await import("../util/pin.js");
 
 const MIN = 60_000;
 const NOW = Date.UTC(2026, 9, 12, 3, 0, 0);
@@ -26,7 +27,7 @@ function harness(meet = MEET) {
   const finished: any[] = [];
   const onFinished = (m: any) => void finished.push(structuredClone(m));
   const info = { ...meet, title: "Weekly standup", trigger: "api" as const, api: API_WEBHOOK };
-  const start = () => MeetSession.start(info, onFinished);
+  const start = () => MeetSession.start(newSessionId(), info, onFinished);
   return { finished, onFinished, start };
 }
 const remote = (id: string) => worker.recordings.get(id)!;
@@ -258,7 +259,7 @@ test("the bot gives up only after the recorder's own deadline has passed, and re
 
 test("a recording's own duration limit goes to the recorder, moves the give-up time, and names itself in the end reason", async () => {
   const api = { ...API_WEBHOOK, options: { language: "th" as const, summaryLevel: "detailed" as const, maxDurationMin: 30 } };
-  const s = await MeetSession.start({ ...MEET, title: "Short", trigger: "api", api }, () => {});
+  const s = await MeetSession.start(newSessionId(), { ...MEET, title: "Short", trigger: "api", api }, () => {});
   assert.equal(remote(s.id).job.maxDurationMs, 30 * MIN);
   worker.down = true;
   await advance((15 + 30 + 60) * MIN - 15_000);
@@ -267,7 +268,7 @@ test("a recording's own duration limit goes to the recorder, moves the give-up t
   assert.equal(activeMeets.get(MEET.code), undefined, "given up after admit timeout + 30 min + grace, not 240 min");
 
   worker.down = false;
-  const t = await MeetSession.start({ ...MEET, title: "Short", trigger: "api", api }, () => {});
+  const t = await MeetSession.start(newSessionId(), { ...MEET, title: "Short", trigger: "api", api }, () => {});
   remote(t.id).status = { state: "ended", captureStartedAt: Date.now(), consentPosted: true, segments: [{ index: 0, samples: SAMPLE_RATE }], end: { reason: "max_duration", leftCleanly: true } };
   await advance(15_000);
   assert.equal(stored(t.id).endReason, "บันทึกครบเวลาสูงสุด 30 นาที");
@@ -335,7 +336,7 @@ test("one recording per Meet call and at most MAX_CONCURRENT_RECORDINGS at once;
 });
 
 test("an API recording reports a failed chat notice and its end by webhook", async () => {
-  const s = await MeetSession.start({ ...MEET, title: "API call", trigger: "api", api: API_WEBHOOK }, () => {});
+  const s = await MeetSession.start(newSessionId(), { ...MEET, title: "API call", trigger: "api", api: API_WEBHOOK }, () => {});
   remote(s.id).status = { state: "recording", captureStartedAt: NOW + MIN, consentPosted: false, segments: [] };
   await advance(15_000);
   remote(s.id).status = {
