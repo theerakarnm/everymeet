@@ -45,7 +45,8 @@ Programs act on `code`; `message` is for people and may change.
 | `not_found` | 404 | No such recording for this API key, or no such endpoint. |
 | `already_recording` | 409 | This Meet call is already being recorded; `error.recordingId` is set only for the client that runs it. |
 | `not_recording` | 409 | Stop was asked for a recording that has already ended. |
-| `not_ready` | 409 | A PIN was asked before the minutes are ready. |
+| `not_ready` | 409 | A PIN or the artifacts were asked before the minutes are ready. |
+| `recording_active` | 409 | Delete was asked for a recording that is still running or processing. |
 | `body_too_large` | 413 | The request body is larger than 16 KB. |
 | `window_too_large` | 422 | `GET /usage` found more than 5000 recordings of the owner in or near the window; ask for a shorter window. |
 | `email_not_configured` | 422 | Delivery mode `email`, but this engine has no email sender (`RESEND_API_KEY`, `EMAIL_FROM`). |
@@ -94,6 +95,7 @@ A recording can go to `failed` from any state, for example when the bot was neve
 `endReason` is free Thai text for people; for an email-mode recording stopped on the `/meet` page it names the address that pressed stop.
 
 A Recording never includes the PIN, the transcript, the full summary, links to the audio, or the recipient addresses.
+The transcript, the full summary, and audio links come only from `GET /recordings/{id}/artifacts`.
 
 ## The usage object
 
@@ -196,6 +198,62 @@ Processing starts when the recorder reports the end, which can take up to about 
 A recording that already ended answers 409 `not_recording`.
 If the recorder cannot be reached the answer is 503 `recorder_unavailable`; the recorder still stops by itself when the call empties or reaches its time limit.
 
+## GET /recordings/{id}/artifacts
+
+Answers `200` with the files of a recording whose `state` is `done`; before that it answers 409 `not_ready`.
+
+```json
+{
+  "id": "q3Vx8mZ0aB1cD2eF",
+  "summaryFull": "# สรุปการประชุม\n...",
+  "summaryShort": "**ภาพรวม:** ...",
+  "transcript": [{ "start": 1.1, "end": 3.8, "text": "สวัสดีครับ เริ่มประชุม" }],
+  "audio": [
+    {
+      "name": "meeting.mp3",
+      "contentType": "audio/mpeg",
+      "bytes": 160749,
+      "url": "https://<bucket host>/meetings/q3Vx8mZ0aB1cD2eF/meeting.mp3?X-Amz-...",
+      "expiresAt": "2026-11-21T04:20:00.000Z"
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `summaryFull`, `summaryShort` | The full and the short Thai summary in Markdown. |
+| `transcript` | The transcript lines in time order; `null` for a recording processed before the engine wrote the transcript as data. |
+| `transcript[].start`, `transcript[].end` | Seconds from the start of audio capture, at most 3 decimals. |
+| `transcript[].speaker` | The speaker's name; left out for Google Meet, whose one mixed track cannot tell speakers apart. |
+| `transcript[].text` | What was said. |
+| `audio` | The mixed audio `meeting.mp3`, and any per-speaker track as `tracks/<speaker id>.ogg`. |
+| `audio[].url` | A presigned download link to the storage; anyone who has it can download the file until `expiresAt`. |
+| `audio[].expiresAt` | When the link stops working: `ARTIFACT_URL_TTL_SEC` seconds after the answer (default 900). |
+
+Ask again for fresh links; do not store them.
+The engine never logs these links and never puts them in a webhook.
+
+## DELETE /recordings/{id}
+
+Deletes a recording whose `state` is `done` or `failed` and answers `204 No Content`.
+A recording that is still running or processing answers 409 `recording_active`; stop it and wait for `minutes.ready` or `recording.failed`.
+The engine deletes every stored file of the recording: audio, transcript, summaries, its state file, and its entry in the owner's list.
+After that the recording answers 404 `not_found` everywhere, and a second delete answers 404 too.
+The PIN-protected playback page stops working.
+Then the engine sends the `recording.deleted` webhook.
+
+A deleted recording stays in the `GET /usage` totals, so a bill for a past period does not change.
+For that the engine keeps one small record per deleted recording: its id, its final `state`, its `endedAt`, and its usage object (times, stored bytes as they were before the delete, calls, tokens, and costs).
+It keeps no title, Meet code, metadata, delivery mode, or address.
+A recording without `endedAt` never counted in `/usage`, so nothing is kept for it.
+
+If a delete fails halfway, it answers 500 `internal_error` and the recording is still there; send the delete again.
+`/usage` counts such a recording once.
+
+Known gap: if the engine cannot queue `recording.deleted` after the files are gone, a retry answers 404 and the webhook is never sent.
+Treat the 204 answer as the confirmation, not the webhook.
+
 ## GET /recordings?ownerId=&limit=&cursor=
 
 Lists the recordings of one owner, newest first.
@@ -216,11 +274,12 @@ Sums the usage of one owner's recordings, for this client only.
 `from` must be before `to`, and the window may be at most 366 days long.
 A missing or invalid parameter, or a window that breaks these rules, answers 400 `invalid_request`.
 A `+` in a time zone offset must be sent as `%2B` (`2026-12-02T07:00:00%2B07:00`); a raw `+` reads as a space and is refused.
-One request reads at most 5000 of the owner's recordings that started in the window or up to 7 h 15 min before it; over that it answers 422 `window_too_large`, and a shorter window works.
+One request reads at most 5000 of the owner's recordings that started in the window or up to 7 h 15 min before it, deleted recordings that ended in the window included; over that it answers 422 `window_too_large`, and a shorter window works.
 
 A recording counts when its `state` is `done` or `failed` and its `endedAt` is in the window `[from, to)`: `from` is included, `to` is not.
 A recording that is still recording or processing is not final yet and does not count; ask again after it ends.
 A recording made before usage was metered counts in `count` and `unknownCostCount` and adds nothing else.
+A deleted recording still counts, with the numbers it had when it was deleted (see `DELETE /recordings/{id}`).
 
 Response `200`:
 
@@ -268,7 +327,8 @@ Recordings started over the API report what happened by webhook when a webhook U
 | `recording.notice_failed` | The bot could not post the recording notice in the Meet chat. The caller MUST tell the participants that the call is recorded. |
 | `recording.ended` | Audio capture ended and processing starts. |
 | `recording.failed` | Nothing was recorded, or processing failed; `data.error` says why. |
-| `minutes.ready` | The minutes are ready; `data.summaryShort` holds the short summary. |
+| `minutes.ready` | The minutes are ready; `data.summaryShort` holds the short summary and `data.artifacts` lists the files. |
+| `recording.deleted` | The recording was deleted over the API. |
 
 The `usage` field of `data` depends on the type:
 
@@ -278,6 +338,21 @@ The `usage` field of `data` depends on the type:
 | `recording.ended` | Only `recordedSeconds`, `participants`, and `recorderSeconds`; the model spend and storage are not final yet. |
 | `recording.failed` | The full usage object, with what was spent until the failure. |
 | `minutes.ready` | The full usage object. |
+| `recording.deleted` | Left out. |
+
+`minutes.ready` adds `artifacts`, the files that `GET /recordings/{id}/artifacts` serves, as `{ "name", "contentType", "bytes" }` without links:
+
+```json
+"artifacts": [
+  { "name": "meeting.mp3", "contentType": "audio/mpeg", "bytes": 160749 },
+  { "name": "summary-full.md", "contentType": "text/markdown; charset=utf-8", "bytes": 1520 },
+  { "name": "summary-short.md", "contentType": "text/markdown; charset=utf-8", "bytes": 410 },
+  { "name": "transcript.json", "contentType": "application/json", "bytes": 2210 },
+  { "name": "transcript.txt", "contentType": "text/plain; charset=utf-8", "bytes": 2650 }
+]
+```
+
+`recording.deleted` carries only `{ "id", "ownerId", "deletedAt" }` in `data`, not the Recording.
 
 Each delivery is a `POST` with this body:
 
@@ -285,7 +360,7 @@ Each delivery is a `POST` with this body:
 { "type": "minutes.ready", "timestamp": "2026-11-21T04:05:00.000Z", "data": { "id": "q3Vx8mZ0aB1cD2eF", "state": "done" } }
 ```
 
-`data` is the full Recording object (shortened above).
+`data` is the full Recording object (shortened above), except for `recording.deleted`.
 Webhooks follow [Standard Webhooks](https://www.standardwebhooks.com/) and carry three headers:
 
 - `webhook-id`: the message id, the same on every retry of one event.
