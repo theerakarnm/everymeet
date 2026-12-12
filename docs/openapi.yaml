@@ -1,0 +1,536 @@
+openapi: 3.1.0
+info:
+  title: everymeet engine API
+  version: "1"
+  summary: Record Google Meet calls and Discord voice channels, and get the minutes back.
+  description: |
+    The contract in prose is docs/api.md; this file follows it.
+    Every request except GET /source sends `Authorization: Bearer <key>`.
+    Every error answers `{ "error": { "code", "message" } }`; programs act on `code`.
+  license:
+    name: AGPL-3.0-only
+    identifier: AGPL-3.0-only
+servers:
+  - url: https://meet.example.com/api/v1
+security:
+  - apiKey: []
+
+paths:
+  /source:
+    get:
+      operationId: getSource
+      summary: The engine's offer of its source (AGPL section 13).
+      security: []
+      responses:
+        "200":
+          description: The license and where the source is.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [license, sourceCodeUrl]
+                properties:
+                  license: { type: string, const: AGPL-3.0-only }
+                  sourceCodeUrl: { type: string, format: uri }
+
+  /recordings:
+    post:
+      operationId: startRecording
+      summary: Start a Google Meet or Discord recording.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: 1 to 255 printable ASCII characters; the same key and body within 24 hours answer with the first recording.
+          schema: { type: string, minLength: 1, maxLength: 255, pattern: "^[\\x20-\\x7E]+$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/StartMeet"
+                - $ref: "#/components/schemas/StartDiscord"
+      responses:
+        "201":
+          description: The recording started.
+          headers:
+            Location: { $ref: "#/components/headers/Location" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Recording" }
+        "200":
+          description: An earlier start with the same Idempotency-Key and body; its current Recording.
+          headers:
+            Location: { $ref: "#/components/headers/Location" }
+            Idempotent-Replayed:
+              schema: { type: string, const: "true" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Recording" }
+        "400":
+          description: "invalid_request, invalid_meet_url, webhook_url_not_allowed, platform_unavailable, not_voice_channel, or missing_permissions."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: "guild_not_found, channel_not_found, or not_found (the recording of a replayed Idempotency-Key no longer exists)."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "409":
+          description: "already_recording (error.recordingId only for the client that runs it), or in_progress (a start with the same Idempotency-Key is still running, or the engine stopped during it less than 5 minutes ago)."
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "413": { $ref: "#/components/responses/BodyTooLarge" }
+        "422":
+          description: idempotency_key_reused
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503":
+          description: "busy, storage_unavailable, or recorder_unavailable; see Retry-After."
+          headers:
+            Retry-After: { $ref: "#/components/headers/RetryAfter" }
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    get:
+      operationId: listRecordings
+      summary: One owner's recordings, newest first.
+      parameters:
+        - $ref: "#/components/parameters/OwnerId"
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 50 }
+        - name: cursor
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: A page of recordings; nextCursor is left out on the last page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Recording" }
+                  nextCursor: { type: string }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /recordings/{id}:
+    parameters:
+      - $ref: "#/components/parameters/RecordingId"
+    get:
+      operationId: getRecording
+      summary: One recording; summaryShort once it is done.
+      responses:
+        "200":
+          description: The Recording.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Recording" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    delete:
+      operationId: deleteRecording
+      summary: Delete every stored file of a done or failed recording; /usage keeps its numbers.
+      responses:
+        "204": { description: Deleted. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: recording_active
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /recordings/{id}/stop:
+    parameters:
+      - $ref: "#/components/parameters/RecordingId"
+    post:
+      operationId: stopRecording
+      summary: Ask the bot to leave; processing follows.
+      responses:
+        "202":
+          description: Asked; stopping is true.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Recording" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: not_recording
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503":
+          description: recorder_unavailable
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  /recordings/{id}/artifacts:
+    parameters:
+      - $ref: "#/components/parameters/RecordingId"
+    get:
+      operationId: getArtifacts
+      summary: The summaries and transcript inline, and short-lived audio links.
+      responses:
+        "200":
+          description: The files of a done recording.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Artifacts" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: not_ready
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /usage:
+    get:
+      operationId: getUsage
+      summary: Usage totals of one owner's final recordings that ended in [from, to).
+      parameters:
+        - $ref: "#/components/parameters/OwnerId"
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+      responses:
+        "200":
+          description: The totals.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UsageTotals" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422":
+          description: window_too_large
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+webhooks:
+  recording.started:
+    post:
+      requestBody: { $ref: "#/components/requestBodies/RecordingEvent" }
+      responses: { "2XX": { description: Received. } }
+  recording.notice_failed:
+    post:
+      requestBody: { $ref: "#/components/requestBodies/RecordingEvent" }
+      responses: { "2XX": { description: Received. } }
+  recording.ended:
+    post:
+      requestBody: { $ref: "#/components/requestBodies/RecordingEvent" }
+      responses: { "2XX": { description: Received. } }
+  recording.failed:
+    post:
+      requestBody: { $ref: "#/components/requestBodies/RecordingEvent" }
+      responses: { "2XX": { description: Received. } }
+  minutes.ready:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/WebhookEnvelope"
+                - type: object
+                  properties:
+                    type: { const: minutes.ready }
+                    data:
+                      allOf:
+                        - $ref: "#/components/schemas/Recording"
+                        - type: object
+                          required: [artifacts]
+                          properties:
+                            artifacts:
+                              type: array
+                              items: { $ref: "#/components/schemas/ArtifactInfo" }
+      responses: { "2XX": { description: Received. } }
+  recording.deleted:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/WebhookEnvelope"
+                - type: object
+                  properties:
+                    type: { const: recording.deleted }
+                    data:
+                      type: object
+                      required: [id, ownerId, deletedAt]
+                      properties:
+                        id: { type: string }
+                        ownerId: { type: string }
+                        deletedAt: { type: string, format: date-time }
+      responses: { "2XX": { description: Received. } }
+
+components:
+  securitySchemes:
+    apiKey:
+      type: http
+      scheme: bearer
+      description: A key from API_KEYS; its name is the client, the tenant boundary.
+
+  headers:
+    Location:
+      description: /api/v1/recordings/{id}
+      schema: { type: string }
+    RetryAfter:
+      description: Seconds to wait before trying again.
+      schema: { type: string }
+
+  parameters:
+    RecordingId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, pattern: "^[A-Za-z0-9_-]{16}$" }
+    OwnerId:
+      name: ownerId
+      in: query
+      required: true
+      schema: { $ref: "#/components/schemas/OwnerId" }
+
+  requestBodies:
+    RecordingEvent:
+      required: true
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/WebhookEnvelope"
+              - type: object
+                properties:
+                  data: { $ref: "#/components/schemas/Recording" }
+
+  responses:
+    InvalidRequest:
+      description: invalid_request
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Unauthorized:
+      description: unauthorized
+      headers:
+        WWW-Authenticate:
+          schema: { type: string }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    NotFound:
+      description: not_found
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    BodyTooLarge:
+      description: body_too_large
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    RateLimited:
+      description: rate_limited
+      headers:
+        Retry-After: { $ref: "#/components/headers/RetryAfter" }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            recordingId: { type: string, description: "already_recording only, for the client that runs it." }
+
+    OwnerId:
+      type: string
+      pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+
+    StartFields:
+      type: object
+      required: [ownerId]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        ownerId: { $ref: "#/components/schemas/OwnerId" }
+        metadata:
+          type: object
+          maxProperties: 20
+          propertyNames: { maxLength: 40 }
+          additionalProperties: { type: string, maxLength: 500 }
+        webhookUrl:
+          type: string
+          maxLength: 2000
+          description: Needed unless the engine sets WEBHOOK_URL; https on an allowed origin.
+        language:
+          type: string
+          enum: ["th", "en", "ja", "ko", "zh", "zh-Hant", "vi", "id", "ms", "lo", "km", "my", "hi", "de", "fr", "es", "pt", "it", "nl"]
+          default: th
+        summaryLevel:
+          type: string
+          enum: [basic, detailed]
+          default: detailed
+        summaryInstructions:
+          type: string
+          maxLength: 2000
+          description: Wishes for the minutes; never returned or logged, and they cannot change the rules or the format.
+        consentMessage:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Replaces the Meet chat notice; on Discord an extra line after the fixed notice. Trimmed first; text with nothing visible is refused.
+        maxDurationMin:
+          type: integer
+          minimum: 1
+          description: At most MEET_MAX_DURATION_MIN, which is also the default.
+
+    StartMeet:
+      allOf:
+        - $ref: "#/components/schemas/StartFields"
+        - type: object
+          required: [meetUrl]
+          properties:
+            platform: { type: string, const: meet, default: meet }
+            meetUrl: { type: string, maxLength: 300 }
+      unevaluatedProperties: false
+
+    StartDiscord:
+      allOf:
+        - $ref: "#/components/schemas/StartFields"
+        - type: object
+          required: [platform, guildId, channelId]
+          properties:
+            platform: { type: string, const: discord }
+            guildId: { $ref: "#/components/schemas/Snowflake" }
+            channelId: { $ref: "#/components/schemas/Snowflake" }
+      unevaluatedProperties: false
+
+    Snowflake:
+      type: string
+      pattern: "^[0-9]{17,20}$"
+
+    Recording:
+      type: object
+      required: [id, client, ownerId, metadata, state, stopping, platform, title, startedAt, usage]
+      properties:
+        id: { type: string }
+        client: { type: string }
+        ownerId: { type: string }
+        metadata:
+          type: object
+          additionalProperties: { type: string }
+        state:
+          type: string
+          enum: [starting, joining, waiting, recording, processing, done, failed]
+        stopping: { type: boolean }
+        platform: { type: string, enum: [meet, discord] }
+        meetCode: { type: string, description: Google Meet only. }
+        guildId: { type: string, description: Discord only. }
+        channelId: { type: string, description: Discord only. }
+        title: { type: string }
+        startedAt: { type: string, format: date-time }
+        endedAt: { type: string, format: date-time }
+        endCode:
+          type: string
+          enum: [stopped, alone, removed, meeting_ended, max_duration, not_admitted, denied, auth_expired, join_failed, container_lost, crashed, recorder_lost, not_continued, shutdown]
+        endReason: { type: string }
+        durationSeconds: { type: number }
+        summaryShort: { type: string }
+        error: { type: string }
+        usage:
+          description: Null on recordings made before usage was metered; in webhooks see docs/api.md for what each type carries.
+          oneOf:
+            - $ref: "#/components/schemas/Usage"
+            - type: "null"
+
+    Usage:
+      type: object
+      required: [recordedSeconds, speechSeconds, participants, storageBytes, transcription, summary, totalCostUsd]
+      properties:
+        recordedSeconds: { type: [number, "null"] }
+        speechSeconds: { type: [number, "null"] }
+        participants: { type: [number, "null"] }
+        recorderSeconds: { type: number }
+        storageBytes: { type: [number, "null"] }
+        transcription:
+          type: object
+          required: [calls, audioSeconds, costUsd]
+          properties:
+            calls: { type: number }
+            audioSeconds: { type: number }
+            costUsd: { type: [number, "null"] }
+        summary:
+          type: object
+          required: [calls, inputTokens, outputTokens, costUsd]
+          properties:
+            calls: { type: number }
+            inputTokens: { type: [number, "null"] }
+            outputTokens: { type: [number, "null"] }
+            costUsd: { type: [number, "null"] }
+        totalCostUsd: { type: [number, "null"] }
+
+    UsageTotals:
+      type: object
+      required: [ownerId, from, to, count, recordedSeconds, minutes, hours, speechSeconds, storageBytes, knownCostUsd, unknownCostCount, transcriptionCostUsd, summaryCostUsd]
+      properties:
+        ownerId: { type: string }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        count: { type: integer }
+        recordedSeconds: { type: number }
+        minutes: { type: number }
+        hours: { type: number }
+        speechSeconds: { type: number }
+        storageBytes: { type: number }
+        knownCostUsd: { type: number }
+        unknownCostCount: { type: integer }
+        transcriptionCostUsd: { type: number }
+        summaryCostUsd: { type: number }
+
+    ArtifactInfo:
+      type: object
+      required: [name, contentType, bytes]
+      properties:
+        name: { type: string }
+        contentType: { type: string }
+        bytes: { type: integer }
+
+    Artifacts:
+      type: object
+      required: [id, summaryFull, summaryShort, transcript, audio]
+      properties:
+        id: { type: string }
+        summaryFull: { type: [string, "null"] }
+        summaryShort: { type: [string, "null"] }
+        transcript:
+          type: [array, "null"]
+          items:
+            type: object
+            required: [start, end, text]
+            properties:
+              start: { type: number }
+              end: { type: number }
+              speaker: { type: string, description: Discord only. }
+              text: { type: string }
+        audio:
+          type: array
+          items:
+            allOf:
+              - $ref: "#/components/schemas/ArtifactInfo"
+              - type: object
+                required: [url, expiresAt]
+                properties:
+                  url: { type: string, format: uri }
+                  expiresAt: { type: string, format: date-time }
+
+    WebhookEnvelope:
+      type: object
+      required: [type, timestamp, data]
+      properties:
+        type:
+          type: string
+          enum: [recording.started, recording.notice_failed, recording.ended, recording.failed, minutes.ready, recording.deleted]
+        timestamp: { type: string, format: date-time }
+        data: { type: object }

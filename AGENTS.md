@@ -61,6 +61,7 @@ cd meet && npm run build:bot && npm run build:service   # bundles for the runner
 | `src/util/` | ffmpeg wrappers, concurrency limiter, logger, meeting ids (pin.ts), time formatting, wav |
 | `src/test/setup.ts` | Shared test setup: fake env, in-memory R2, scripted OpenRouter fetch, fake webhook sender (mockWebhooks, sentWebhooks), fake meet recorder |
 | `docs/api.md` | The API contract; keep it in step with src/api/ |
+| `docs/openapi.yaml` | The same contract in OpenAPI 3.1; `src/api/openapi.test.ts` fails when its routes and the engine's differ, so change it with every route or request field |
 | `diag-commands.mts` | Debug script that lists the slash commands Discord still holds for the bot (the engine clears them at boot) |
 | `meet/` | Separate npm package: Cloudflare Worker + Durable Object (worker/), the self-hosted docker recorder service sharing worker/core.ts and worker/http.ts (docker/), and the Playwright container runner (bot/) |
 

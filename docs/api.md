@@ -6,6 +6,7 @@ Requests and responses are JSON, and every message in them is English.
 Times are ISO 8601 in UTC, for example `2026-11-21T03:00:00.000Z`.
 The API exists only when `API_KEYS` is set; without it every `/api/v1` path answers 404 like any unknown path.
 Next to `/api/v1` the engine serves only `/healthz`; it has no web pages.
+[`openapi.yaml`](openapi.yaml) describes the same API in OpenAPI 3.1 for client generators; a test fails when its routes and the engine's differ.
 
 ## Authentication
 
