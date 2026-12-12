@@ -19,7 +19,7 @@ import { RateLimit } from "../web/rate-limit.js";
 import { findClient } from "./clients.js";
 import { deleteRecording } from "./delete.js";
 import { recordingView, type RecordingView } from "./events.js";
-import { sumUsage, type CountedRecording, type UsageTombstone, type UsageWindow } from "./usage.js";
+import { sumUsage, usageTombstoneSchema, type CountedRecording, type UsageTombstone, type UsageWindow } from "./usage.js";
 import { resolveWebhookUrl } from "./webhook-url.js";
 
 const log = logger("api");
@@ -105,8 +105,29 @@ async function deletedRecordingsIn(client: string, ownerId: string, w: UsageWind
     cursor = page.cursor;
   } while (cursor && !pastWindow);
   const load = pLimit(8);
-  const bodies = await Promise.all(inWindow.map((key) => load(() => getText(key))));
-  return bodies.flatMap((body) => (body === undefined ? [] : [JSON.parse(body)]));
+  const bodies = await Promise.all(inWindow.map((key) => load(async () => ({ key, body: await getText(key) }))));
+  return bodies.flatMap(({ key, body }) => (body === undefined ? [] : readTombstone(key, body)));
+}
+
+/** An unreadable tombstone is skipped so /usage still answers; an error, because the totals then count too little. */
+function readTombstone(key: string, body: string): UsageTombstone[] {
+  const parsed = parseStored(usageTombstoneSchema, body);
+  if ("data" in parsed) return [parsed.data];
+  log.error(`usage tombstone ${key} skipped: ${parsed.problem}`);
+  return [];
+}
+
+/** A stored JSON body checked against `schema`; the problem names failing paths only, because a body or a JSON.parse message can hold stored data. */
+function parseStored<T>(schema: z.ZodType<T>, body: string): { data: T } | { problem: string } {
+  let json: unknown;
+  try {
+    json = JSON.parse(body);
+  } catch {
+    return { problem: "not valid JSON" };
+  }
+  const parsed = schema.safeParse(json);
+  if (parsed.success) return { data: parsed.data };
+  return { problem: `invalid at ${parsed.error.issues.map((i) => i.path.join(".") || "(root)").join(", ")}` };
 }
 
 /** Kept and deleted recordings of `ownerId` for /usage; a delete that failed halfway left both, and counts once. */

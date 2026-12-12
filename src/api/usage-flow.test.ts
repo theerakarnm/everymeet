@@ -294,6 +294,38 @@ test("/usage sums the caller's final recordings of one owner that ended in the w
   assert.equal(listed.items.find((r: { id: string }) => r.id === old).usage, null);
 });
 
+test("/usage skips a usage tombstone that is not JSON or has the wrong shape, logs its key and the bad path but no body, and sums the good one", async () => {
+  const tombstone = (endedAt: number, body: string) => {
+    const key = keys.usageTombstone("service", "team-tomb", endedAt, newSessionId());
+    r2.set(key, Buffer.from(body));
+    return key;
+  };
+  const usage = {
+    recordedSeconds: 600, speechSeconds: 300, participants: null, storageBytes: 1000,
+    transcription: { calls: 1, audioSeconds: 300, costUsd: 0.1 }, summary: { calls: 2, inputTokens: 10, outputTokens: 5, costUsd: 0.05 }, totalCostUsd: 0.15,
+  };
+  const body = (endedAt: number, u: object) => JSON.stringify({ id: newSessionId(), state: "done", endedAt: new Date(endedAt).toISOString(), usage: u });
+  tombstone(T + 10 * MIN, body(T + 10 * MIN, usage));
+  const notJson = tombstone(T + 20 * MIN, '{"id": "cut-off-body');
+  const badShape = tombstone(T + 30 * MIN, body(T + 30 * MIN, { ...usage, recordedSeconds: "lots" }));
+
+  const errors = mock.method(console, "error", () => {});
+  try {
+    const res = await api("/usage?ownerId=team-tomb&from=2026-12-01T00:00:00Z&to=2026-12-02T00:00:00Z");
+    assert.equal(res.status, 200);
+    const totals = await res.json();
+    assert.equal(totals.count, 1);
+    assert.equal(totals.recordedSeconds, 600);
+    assert.equal(totals.knownCostUsd, 0.15);
+    const logged = errors.mock.calls.map((c) => c.arguments.join(" ")).join("\n");
+    assert.ok(logged.includes("ERROR") && logged.includes(notJson), logged);
+    assert.ok(logged.includes(badShape) && logged.includes("usage.recordedSeconds"), logged);
+    assert.ok(!logged.includes("cut-off-body") && !logged.includes("lots"), "no tombstone body in the log");
+  } finally {
+    errors.mock.restore();
+  }
+});
+
 test("/usage includes an end exactly at from, excludes one exactly at to, and finds a recording that started the longest possible time before from", async () => {
   const { LONGEST_MEET_MS } = await import("../meet/session.js");
   const at = (instant: number, startedAt = instant - 10 * MIN) => seed({ startedAt, endedAt: instant, usage: { recordedSeconds: 60, ...spend(0.1, 0.1) } });

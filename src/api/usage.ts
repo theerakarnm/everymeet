@@ -1,18 +1,20 @@
+import { z } from "zod";
 import { totalCostUsd, type UsageCounters } from "../pipeline/usage.js";
 
 /** What one recording used, as the API shows it; null means not known (yet). Costs come only from OpenRouter. */
-export interface RecordingUsage {
-  recordedSeconds: number | null;
-  speechSeconds: number | null;
+const recordingUsageSchema = z.object({
+  recordedSeconds: z.number().nullable(),
+  speechSeconds: z.number().nullable(),
   /** Always null: the recorder does not report how many people took part yet. */
-  participants: null;
+  participants: z.null(),
   /** Absent until the recorder reported the end. */
-  recorderSeconds?: number;
-  storageBytes: number | null;
-  transcription: { calls: number; audioSeconds: number; costUsd: number | null };
-  summary: { calls: number; inputTokens: number | null; outputTokens: number | null; costUsd: number | null };
-  totalCostUsd: number | null;
-}
+  recorderSeconds: z.number().optional(),
+  storageBytes: z.number().nullable(),
+  transcription: z.object({ calls: z.number(), audioSeconds: z.number(), costUsd: z.number().nullable() }),
+  summary: z.object({ calls: z.number(), inputTokens: z.number().nullable(), outputTokens: z.number().nullable(), costUsd: z.number().nullable() }),
+  totalCostUsd: z.number().nullable(),
+});
+export type RecordingUsage = z.infer<typeof recordingUsageSchema>;
 
 /** The time fields alone, for recording.ended: the model spend is not final before processing. */
 export type RecordingTimes = Pick<RecordingUsage, "recordedSeconds" | "participants" | "recorderSeconds">;
@@ -59,10 +61,13 @@ export interface CountedRecording {
 }
 
 /** What /usage keeps of a deleted recording: when it ended and what it used; no title, metadata or delivery. */
-export interface UsageTombstone extends CountedRecording {
-  id: string;
-  endedAt: string;
-}
+export const usageTombstoneSchema = z.object({
+  id: z.string(),
+  state: z.string(),
+  endedAt: z.iso.datetime({ offset: true }),
+  usage: recordingUsageSchema.nullable(),
+});
+export type UsageTombstone = z.infer<typeof usageTombstoneSchema>;
 
 export interface UsageTotals {
   count: number;
