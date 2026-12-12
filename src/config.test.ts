@@ -9,12 +9,13 @@ const mockStorage = {
 };
 const baseWithoutStorage = { OPENROUTER_API_KEY: "x" };
 const base = { ...mockStorage, ...baseWithoutStorage };
-const discord = { DISCORD_TOKEN: "x", DISCORD_CLIENT_ID: "x" };
 const mockR2Aliases = {
   R2_ACCOUNT_ID: "mockaccount", R2_ACCESS_KEY_ID: "mock-r2-key-id", R2_SECRET_ACCESS_KEY: "mock-r2-secret", R2_BUCKET: "mock-r2-bucket",
 };
 const recorder = { MEET_RECORDER_URL: "https://meet-recorder.example.com", MEET_RECORDER_TOKEN: "m".repeat(40) };
 const KEY = "k".repeat(40);
+/** A Discord-only engine: the bot starts recordings over the API only. */
+const discord = { DISCORD_TOKEN: "x", API_KEYS: `service:${KEY}` };
 const SECRET = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
 const errorOf = (env: Record<string, string>) => {
   try {
@@ -30,10 +31,9 @@ test("an engine with only the API needs no Discord app and no email sender, and 
   assert.equal(apiEnabled(apiOnly), true);
   assert.match(errorOf({ ...base, ...recorder }), /API_KEYS: MEET_RECORDER_URL is set but API_KEYS is empty; set API_KEYS or unset MEET_RECORDER_URL/);
   assert.match(errorOf({ ...base, API_KEYS: `service:${KEY}` }), /API_KEYS: the API starts recordings: set MEET_RECORDER_URL and MEET_RECORDER_TOKEN, or DISCORD_TOKEN/);
-  assert.equal(errorOf({ ...base, ...discord, API_KEYS: `service:${KEY}` }), "", "an API that records only Discord is fine");
   assert.match(errorOf(base), /nothing to run/);
-  assert.equal(errorOf({ ...base, DISCORD_TOKEN: "x", DISCORD_CLIENT_ID: "x" }), "", "a Discord-only engine is fine");
-  assert.match(errorOf({ ...base, DISCORD_TOKEN: "x" }), /set DISCORD_TOKEN and DISCORD_CLIENT_ID together/);
+  assert.equal(errorOf({ ...base, ...discord }), "", "a Discord-only engine is fine");
+  assert.match(errorOf({ ...base, DISCORD_TOKEN: "x" }), /API_KEYS: DISCORD_TOKEN is set but API_KEYS is empty; Discord recordings start only over the API/);
 });
 
 test("bad API keys and webhook settings are refused, and the message never contains a key", () => {
@@ -64,8 +64,21 @@ test("the old R2_* names still configure Cloudflare R2, with a deprecation warni
 });
 
 test("an old .env that still sets removed settings boots, with one warning per set setting that names it but never its value", () => {
-  const c = parseConfig({ ...base, ...discord, RESEND_API_KEY: "re_mock-resend-value", ALLOWED_EMAILS: "@mock-domain.example.com", SESSION_SECRET: "" });
-  assert.deepEqual(c.deprecationWarnings, ["ALLOWED_EMAILS is no longer used and is ignored", "RESEND_API_KEY is no longer used and is ignored"]);
+  const c = parseConfig({
+    ...base,
+    ...discord,
+    RESEND_API_KEY: "re_mock-resend-value",
+    ALLOWED_EMAILS: "@mock-domain.example.com",
+    SESSION_SECRET: "",
+    DISCORD_CLIENT_ID: "mock-app-id",
+    MINUTES_CHANNEL_NAME: "mock-minutes",
+  });
+  assert.deepEqual(c.deprecationWarnings, [
+    "ALLOWED_EMAILS is no longer used and is ignored",
+    "RESEND_API_KEY is no longer used and is ignored",
+    "DISCORD_CLIENT_ID is no longer used and is ignored",
+    "MINUTES_CHANNEL_NAME is no longer used and is ignored",
+  ]);
   assert.ok(c.deprecationWarnings.every((w) => !w.includes("mock")), "no value");
 });
 

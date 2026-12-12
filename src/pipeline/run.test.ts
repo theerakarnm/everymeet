@@ -1,13 +1,12 @@
 /**
  * End-to-end processing of a recorded meeting: real audio files and ffmpeg,
- * with R2, OpenRouter and Discord replaced by fakes.
+ * with R2 and OpenRouter replaced by fakes.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ChannelType, Collection } from "discord.js";
 import { chatReply, dataDir, flush, mockOpenRouter, mockR2, r2, r2Text, type OpenRouterCall } from "../test/setup.js";
 
 let failLists = false;
@@ -50,12 +49,11 @@ function recordedMeeting(overrides: Record<string, unknown> = {}) {
     guildName: "Planthia",
     voiceChannelId: "voice1",
     voiceChannelName: "daily-standup",
-    commandChannelId: "cmd",
-    startedBy: { id: "alice", name: "Alice" },
+    api: { client: "service", ownerId: "team-1", metadata: {}, webhookUrl: "https://service.example.com/hooks/everymeet" },
     startedAt,
     endedAt: startedAt + total * 1000,
     heartbeatAt: startedAt + total * 1000,
-    endReason: "ended by Alice with /end",
+    endReason: "stopped over the API",
     status: "processing" as const,
     participants: {
       alice: { displayName: "Alice", ...talk("alice", 440, [[1, 3], [10, 2]]) },
@@ -94,43 +92,15 @@ function openRouter(opts: { fail?: string[]; short?: (attempt: number) => string
   });
 }
 
-/** A Discord server with the given text channels; `blocked` channels deny the bot. */
-function discord(channelNames: string[], blocked: string[] = []) {
-  const posts: { channel: string; payload: any }[] = [];
-  const channel = (name: string) => ({
-    name,
-    type: ChannelType.GuildText,
-    permissionsFor: () => ({ has: () => !blocked.includes(name) }),
-    isTextBased: () => true,
-    isDMBased: () => false,
-    send: async (payload: any) => {
-      posts.push({ channel: name, payload });
-      return { url: `https://discord.com/channels/g1/${name}/1` };
-    },
-  });
-  const channels = new Collection(channelNames.map((n) => [n, channel(n)] as const));
-  const client: any = {
-    guilds: { fetch: async () => ({ members: { me: {} }, channels: { fetch: async () => channels } }) },
-    channels: { fetch: async (id: string) => (id === "cmd" ? channel("cmd") : null) },
-  };
-  return { client, posts };
-}
-
-function readPost(payload: any) {
-  const embed = payload.embeds[0].toJSON();
-  const files = Object.fromEntries(payload.files.map((f: any) => [f.name, f.attachment.toString("utf8")]));
-  return { content: payload.content as string, embed, components: payload.components, files };
-}
-
 const manifestIn = (id: string) => JSON.parse(r2Text(keys.manifest(id))!);
+const hooksFor = (id: string) => pendingWebhooks().map((e) => JSON.parse(e.body)).filter((b) => b.data.id === id);
 
-test("a finished meeting ends up in R2 and in #meeting-of-minutes with Thai minutes and the transcript, and no PIN or playback link", async () => {
+test("a finished Discord meeting ends up in storage with Thai minutes and the named transcript, and minutes.ready carries the short summary", async () => {
   const m = recordedMeeting();
   const calls = openRouter();
-  const { client, posts } = discord(["general", "meeting-of-minutes"]);
-  await processMeeting(client, m as any);
+  await processMeeting(m as any);
 
-  // R2: per-speaker tracks, mixed audio, transcript and both summaries.
+  // Storage: per-speaker tracks, mixed audio, transcript and both summaries.
   for (const key of [
     keys.track(m.id, "alice"),
     keys.track(m.id, "bob"),
@@ -163,43 +133,20 @@ test("a finished meeting ends up in R2 and in #meeting-of-minutes with Thai minu
   assert.match(fullPrompt, /ภาษาไทย/);
   assert.match(fullPrompt, /Alice: สวัสดีครับ/, "the summary model sees the named transcript");
 
-  // Discord post.
-  assert.equal(posts.length, 1);
-  assert.equal(posts[0]!.channel, "meeting-of-minutes");
-  const post = readPost(posts[0]!.payload);
-  assert.equal(post.embed.description, SHORT);
-  assert.match(post.embed.title, /สรุปการประชุม - daily-standup/);
-  assert.equal(post.components, undefined, "no button to a playback page");
-  assert.doesNotMatch(post.content, /PIN/);
-  const transcriptFile = Object.entries(post.files).find(([n]) => n.startsWith("transcript-"))![1];
-  const summaryFile = Object.entries(post.files).find(([n]) => n.startsWith("summary-full-"))![1];
-  assert.equal(transcriptFile, transcript, "full transcript attached");
-  assert.equal(summaryFile, FULL, "full summary attached");
-
+  const ready = hooksFor(m.id).find((h) => h.type === "minutes.ready")!;
+  assert.equal(ready.data.platform, "discord");
+  assert.equal(ready.data.summaryShort, SHORT);
+  assert.ok(ready.data.artifacts.some((a: { name: string }) => a.name === "tracks/alice.ogg"));
   const saved = manifestIn(m.id);
   assert.equal(saved.status, "done");
   assert.equal("pin" in saved, false, "no PIN is made");
   assert.equal(existsSync(meetingDir(m.id)), false, "local working files are cleaned up");
 });
 
-test("a Discord recording started over the API reports minutes.ready by webhook and posts nothing in Discord", async () => {
-  const api = { client: "service", ownerId: "team-1", metadata: {}, webhookUrl: "https://service.example.com/hooks/everymeet" };
-  const m = recordedMeeting({ api, commandChannelId: undefined, startedBy: undefined });
-  openRouter();
-  const { client, posts } = discord(["meeting-of-minutes"]);
-  await processMeeting(client, m as any);
-  assert.equal(posts.length, 0);
-  const ready = pendingWebhooks().map((e) => JSON.parse(e.body)).find((b) => b.data.id === m.id && b.type === "minutes.ready")!;
-  assert.equal(ready.data.platform, "discord");
-  assert.equal(ready.data.summaryShort, SHORT);
-  assert.ok(ready.data.artifacts.some((a: { name: string }) => a.name === "tracks/alice.ogg"));
-});
-
 test("when the primary models fail, Gemini transcribes and GPT summarizes", async () => {
   const m = recordedMeeting();
   const calls = openRouter({ fail: ["microsoft/mai-transcribe-2", "anthropic/claude-sonnet-5.5"] });
-  const { client, posts } = discord(["meeting-of-minutes"]);
-  await processMeeting(client, m as any);
+  await processMeeting(m as any);
 
   const stt = calls.filter((c) => c.path === "/audio/transcriptions" && c.body.model === "google/gemini-3.5-transcribe");
   assert.equal(stt.length, 2, "one fallback request per speaker chunk");
@@ -210,70 +157,50 @@ test("when the primary models fail, Gemini transcribes and GPT summarizes", asyn
   );
   assert.equal(manifestIn(m.id).status, "done");
   assert.match(r2Text(keys.transcript(m.id))!, /Bob: ได้ครับ/);
-  assert.equal(posts.length, 1);
 });
 
 test("the short summary is always under 1500 characters", async () => {
   const m = recordedMeeting();
   const tooLong = Array.from({ length: 120 }, (_, i) => `- ประเด็นที่ ${i} รายละเอียดยาวมาก`).join("\n");
   const calls = openRouter({ short: () => tooLong });
-  const { client, posts } = discord(["meeting-of-minutes"]);
-  await processMeeting(client, m as any);
+  await processMeeting(m as any);
 
   const shortCalls = calls.filter((c) => c.path === "/chat/completions" && c.body.max_tokens <= 2_000);
   assert.equal(shortCalls.length, 2, "asks once more for a shorter version");
-  const description = readPost(posts[0]!.payload).embed.description as string;
-  assert.ok(description.length < 1500, `${description.length} chars`);
   assert.ok(r2Text(keys.summaryShort(m.id))!.length < 1500);
 });
 
-test("minutes go to #general when #meeting-of-minutes is missing or not writable, else to the /record channel", async () => {
-  openRouter();
-  for (const [channels, blocked, expected] of [
-    [["general"], [], "general"],
-    [["meeting-of-minutes", "general"], ["meeting-of-minutes"], "general"],
-    [["random"], [], "cmd"],
-  ] as const) {
-    const { client, posts } = discord([...channels], [...blocked]);
-    await processMeeting(client, recordedMeeting() as any);
-    assert.equal(posts[0]?.channel, expected, `channels ${channels.join(",")} blocked ${blocked.join(",")}`);
-  }
-});
-
-test("if summarizing fails completely, the audio is still in R2 and the channel is told", async () => {
+test("if summarizing fails completely, the audio is still stored and recording.failed tells the API caller", async () => {
   const m = recordedMeeting();
   openRouter({ fail: ["anthropic/claude-sonnet-5.5", "openai/gpt-6.1-sol-pro"] });
-  const { client, posts } = discord(["meeting-of-minutes"]);
-  await processMeeting(client, m as any);
+  await processMeeting(m as any);
 
   assert.ok(r2.has(keys.mixed(m.id)));
   assert.ok(r2.has(keys.transcript(m.id)));
   const saved = manifestIn(m.id);
   assert.equal(saved.status, "failed");
   assert.match(saved.error, /All summary models failed/);
-  assert.equal(posts.length, 1);
-  assert.match(posts[0]!.payload, /ไม่สำเร็จ/);
-  assert.match(posts[0]!.payload, new RegExp(m.id));
+  const failed = hooksFor(m.id).find((h) => h.type === "recording.failed")!;
+  assert.match(failed.data.error, /All summary models failed/);
 });
 
-test("after a crash mid-meeting, the recording is closed at the last heartbeat and still posted", async () => {
+test("after a crash mid-meeting, the recording is closed at the last heartbeat, reported ended, and processed", async () => {
   const m = recordedMeeting({ status: "recording", endedAt: undefined, endReason: undefined });
   m.heartbeatAt = m.startedAt + 9_000; // crashed 9 s in: Alice's second turn (10 s) was never saved
   saveLocal(m as any);
   openRouter();
-  const { client, posts } = discord(["meeting-of-minutes"]);
-  await recoverUnfinished(client, "meet");
+  await recoverUnfinished("meet");
   assert.equal(loadLocal(m.id)?.status, "recording", "Meet recovery leaves Discord meetings to the Discord login");
-  await recoverUnfinished(client, "discord");
+  await recoverUnfinished("discord");
   const deadline = performance.now() + 20_000;
-  while (posts.length === 0 && performance.now() < deadline) await flush();
+  while (JSON.parse(r2Text(keys.manifest(m.id)) ?? "{}").status !== "done" && performance.now() < deadline) await flush();
 
-  const post = readPost(posts[0]!.payload);
-  assert.match(post.content, /บอทรีสตาร์ทระหว่างประชุม/);
   const saved = manifestIn(m.id);
   assert.equal(saved.status, "done");
   assert.equal(saved.recovered, true);
   assert.equal(saved.endedAt, m.heartbeatAt);
+  assert.equal(saved.endCode, "recorder_lost");
+  assert.deepEqual(hooksFor(m.id).map((h) => h.type).sort(), ["minutes.ready", "recording.ended"]);
   const lines = r2Text(keys.transcript(m.id))!.split("\n").filter((l) => l.startsWith("["));
   assert.deepEqual(
     lines.map((l) => l.split(":").slice(0, 3).join(":")),
@@ -329,8 +256,7 @@ test("a Google Meet recording stored only in R2 gets speech detection, unnamed u
     }
     return chatReply(call.body.max_tokens <= 2_000 ? SHORT : FULL);
   });
-  const { client, posts } = discord(["meeting-of-minutes"]);
-  await processMeeting(client, m as any);
+  await processMeeting(m as any);
 
   // Speech 0.8-4.2 s and 9.8-12.2 s (0.2 s padding) packed into one request: 3.4 s + 0.6 s gap + 2.4 s.
   const stt = calls.filter((c) => c.path === "/audio/transcriptions");
@@ -351,7 +277,6 @@ test("a Google Meet recording stored only in R2 gets speech detection, unnamed u
     { start: sec(0.8), end: sec(4.2) },
     { start: sec(9.8), end: sec(12.2) },
   ]);
-  assert.equal(posts.length, 0, "a Meet recording posts nothing in Discord");
   assert.match(fullPrompt, /Google Meet "Weekly standup"/);
 });
 
@@ -369,7 +294,7 @@ test("minutes in another language: English instructions name the language, trans
       ? Response.json({ text: "", segments: [{ start: 0.3, end: 3, text: "大家好" }] })
       : chatReply(call.body.max_tokens <= 2_000 ? "**概要:** 測試" : "# 會議記錄"),
   );
-  await processMeeting(discord([]).client, m as any);
+  await processMeeting(m as any);
   assert.equal(manifestIn(m.id).status, "done");
   assert.deepEqual([...new Set(calls.filter((c) => c.path === "/audio/transcriptions").map((c) => c.body.language))], ["zh"]);
   const chats = calls.filter((c) => c.path === "/chat/completions");
@@ -401,7 +326,7 @@ test("a basic summary asks for the overview, decisions and action items only, wi
         ? Response.json({ text: "", segments: [{ start: 0.3, end: 3, text: "สวัสดีครับ" }] })
         : chatReply(call.body.max_tokens <= 2_000 ? SHORT : FULL),
     );
-    await processMeeting(discord([]).client, m as any);
+    await processMeeting(m as any);
     assert.equal(manifestIn(m.id).status, "done", language);
     const [full, short] = calls.filter((c) => c.path === "/chat/completions");
     assert.equal(full!.body.max_tokens, 4_000, language);
@@ -417,7 +342,7 @@ test("a basic summary asks for the overview, decisions and action items only, wi
 test("a recording in another language where nobody spoke says so in English, not Thai", async () => {
   const m = meetRecordingWith({ language: "en", summaryLevel: "detailed", maxDurationMin: 240 }, { silent: true });
   mockOpenRouter(() => chatReply("unused"));
-  await processMeeting(discord([]).client, m as any);
+  await processMeeting(m as any);
   assert.equal(r2Text(keys.summaryShort(m.id)), "No speech was found in this recording.");
 });
 
@@ -426,7 +351,7 @@ const queued = (id: string) => pendingWebhooks().map((e) => JSON.parse(e.body)).
 test("a Meet recording where nobody spoke is done without model calls and says so in minutes.ready", async () => {
   const m = meetRecording({ silent: true });
   const calls = mockOpenRouter(() => chatReply("unused"));
-  await processMeeting(discord([]).client, m as any);
+  await processMeeting(m as any);
   assert.equal(calls.length, 0, "nothing to transcribe or summarize");
   assert.equal(manifestIn(m.id).status, "done");
   assert.match(queued(m.id).find((b) => b.type === "minutes.ready")!.data.summaryShort, /ไม่พบเสียงพูด/);
@@ -439,7 +364,7 @@ test("a Google Meet API recording queues minutes.ready with the short summary bu
       ? Response.json({ text: "", segments: [{ start: 0.3, end: 3, text: "สวัสดีครับ" }] })
       : chatReply(call.body.max_tokens <= 2_000 ? SHORT : FULL),
   );
-  await processMeeting(discord([]).client, m as any);
+  await processMeeting(m as any);
   assert.equal(manifestIn(m.id).status, "done");
   const ready = queued(m.id).find((b) => b.type === "minutes.ready")!;
   assert.equal(ready.data.state, "done");
@@ -455,7 +380,7 @@ test("a Google Meet API recording whose processing fails queues recording.failed
       ? Response.json({ text: "", segments: [{ start: 0.3, end: 3, text: "สวัสดีครับ" }] })
       : new Response("bad request", { status: 400 }), // 4xx is not retried (src/pipeline/openrouter.ts withRetry), so both summary models fail at once
   );
-  await processMeeting(discord([]).client, m as any);
+  await processMeeting(m as any);
   assert.equal(manifestIn(m.id).status, "failed");
   const failed = queued(m.id)[0]!;
   assert.equal(failed.type, "recording.failed");
@@ -488,7 +413,7 @@ const bytesUnder = (prefix: string, skip: string) =>
 test("a processed Meet recording keeps the reported model spend, its time and its stored bytes in the manifest", async () => {
   const m = meetRecording();
   const calls = billedOpenRouter();
-  await processMeeting(discord([]).client, m as any);
+  await processMeeting(m as any);
 
   const saved = manifestIn(m.id);
   assert.equal(saved.status, "done");
@@ -505,7 +430,7 @@ test("a processed Meet recording keeps the reported model spend, its time and it
 test("a summary answer without a reported cost makes the summary and total cost unknown", async () => {
   const m = meetRecording();
   billedOpenRouter({ stt: { cost: 0.25 }, full: { prompt_tokens: 1000, completion_tokens: 200 }, short: SHORT_USAGE });
-  await processMeeting(discord([]).client, m as any);
+  await processMeeting(m as any);
 
   const { usage } = manifestIn(m.id);
   assert.deepEqual(usage.transcription, ONE_RUN.transcription);
@@ -516,7 +441,7 @@ test("a summary answer without a reported cost makes the summary and total cost 
 test("a Meet recording where nobody spoke makes no model calls and costs zero", async () => {
   const m = meetRecording({ silent: true });
   billedOpenRouter();
-  await processMeeting(discord([]).client, m as any);
+  await processMeeting(m as any);
 
   const { usage } = manifestIn(m.id);
   assert.deepEqual(usage.transcription, { calls: 0, audioSeconds: 0, costUsd: 0 });
@@ -535,7 +460,7 @@ test("fallback model answers count, and so does a billed empty answer of the pri
     if (call.body.model === "anthropic/claude-sonnet-5.5") return billedChat(" ", { prompt_tokens: 1000, completion_tokens: 0, cost: 0.03125 });
     return call.body.max_tokens <= 2_000 ? billedChat(SHORT, SHORT_USAGE) : billedChat(FULL, FULL_USAGE);
   });
-  await processMeeting(discord([]).client, m as any);
+  await processMeeting(m as any);
 
   const saved = manifestIn(m.id);
   assert.equal(saved.status, "done");
@@ -551,7 +476,7 @@ test("a failed run keeps the spend so far, and a retry replaces it instead of ad
       ? Response.json({ ...STT_ANSWER, usage: { cost: 0.25 } })
       : new Response("bad request", { status: 400 }),
   );
-  await processMeeting(discord([]).client, m as any);
+  await processMeeting(m as any);
   const failed = manifestIn(m.id);
   assert.equal(failed.status, "failed");
   assert.deepEqual(failed.usage.transcription, ONE_RUN.transcription);
@@ -559,7 +484,7 @@ test("a failed run keeps the spend so far, and a retry replaces it instead of ad
   assert.ok(failed.usage.storageBytes > 0, "a failed run reports what it stored too");
 
   billedOpenRouter();
-  await processMeeting(discord([]).client, m as any);
+  await processMeeting(m as any);
   const saved = manifestIn(m.id);
   assert.equal(saved.status, "done");
   const { storageBytes: _, ...usage } = saved.usage;
@@ -573,7 +498,7 @@ test("a storage listing error on the failure path does not hide why processing f
   );
   failLists = true;
   try {
-    await processMeeting(discord([]).client, m as any);
+    await processMeeting(m as any);
   } finally {
     failLists = false;
   }
@@ -588,7 +513,7 @@ test("a storage listing error on the failure path does not hide why processing f
 test("a summary answer without token counts leaves the token sums unknown, not zero", async () => {
   const m = meetRecording();
   billedOpenRouter({ stt: { cost: 0.25 }, full: { cost: 0.125 }, short: SHORT_USAGE });
-  await processMeeting(discord([]).client, m as any);
+  await processMeeting(m as any);
 
   const { usage } = manifestIn(m.id);
   assert.deepEqual(usage.summary, { calls: 2, inputTokens: null, outputTokens: null, costUsd: 0.1875 });
@@ -597,7 +522,7 @@ test("a summary answer without token counts leaves the token sums unknown, not z
 test("a negative reported cost or token count counts as not reported", async () => {
   const m = meetRecording();
   billedOpenRouter({ stt: { cost: -0.25 }, full: { prompt_tokens: -1000, completion_tokens: -200, cost: -0.125 }, short: SHORT_USAGE });
-  await processMeeting(discord([]).client, m as any);
+  await processMeeting(m as any);
 
   const { usage } = manifestIn(m.id);
   assert.deepEqual(usage.transcription, { ...ONE_RUN.transcription, costUsd: null });
@@ -609,7 +534,7 @@ test("processing resumed after a crash keeps the recorder's run time and the sta
   const m = { ...meetRecording(), requestedAt, usage: { recorderSeconds: 95, transcription: { calls: 7 } } };
   saveLocal(m as any);
   billedOpenRouter();
-  await recoverUnfinished(discord([]).client, "meet");
+  await recoverUnfinished("meet");
   const deadline = performance.now() + 20_000;
   while (JSON.parse(r2Text(keys.manifest(m.id)) ?? "{}").status !== "done" && performance.now() < deadline) await flush();
 

@@ -16,7 +16,6 @@ writeFileSync(join(dataDir, "meet-auth.json"), FAKE_MEET_AUTH);
 
 Object.assign(process.env, {
   DISCORD_TOKEN: "x",
-  DISCORD_CLIENT_ID: "x",
   STORAGE_ENDPOINT: "https://storage.example.com",
   STORAGE_BUCKET: "mock-bucket",
   STORAGE_ACCESS_KEY_ID: "mock-access-key-id",

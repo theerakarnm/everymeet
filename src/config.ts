@@ -18,11 +18,8 @@ const strictBool = z.preprocess(blank, z.enum(["true", "false"]).default("false"
 export const MEET_MAX_DURATION_LIMIT_MIN = 360;
 
 const schema = z.object({
-  /** Discord /record. Off when unset; set both together. */
+  /** The Discord bot that API starts with platform "discord" use. Off when unset; needs API_KEYS. A secret: never log it. */
   DISCORD_TOKEN: z.preprocess(blank, z.string().min(1).optional()),
-  DISCORD_CLIENT_ID: z.preprocess(blank, z.string().min(1).optional()),
-  /** Optional: register commands to one guild instantly instead of globally. */
-  DISCORD_GUILD_ID: z.string().optional(),
 
   /** Any S3-compatible API: R2 (https://<account>.r2.cloudflarestorage.com), AWS S3, MinIO. */
   STORAGE_ENDPOINT: z.preprocess(blank, z.url({ protocol: /^https?$/, hostname: /.+/ })),
@@ -47,8 +44,6 @@ const schema = z.object({
   TRUST_PROXY: bool,
 
   DATA_DIR: z.string().default("./data"),
-  MINUTES_CHANNEL_NAME: z.string().default("meeting-of-minutes"),
-  FALLBACK_CHANNEL_NAME: z.string().default("general"),
   /** Minutes of recording before the "continue?" prompt. */
   CONTINUE_PROMPT_AFTER_MIN: z.coerce.number().positive().default(120),
   /** Minutes to wait for a click before ending automatically. */
@@ -96,9 +91,9 @@ const schema = z.object({
   const need = (ok: unknown, path: string, message: string) => {
     if (!ok) ctx.addIssue({ code: "custom", path: [path], message });
   };
-  need(!c.DISCORD_TOKEN === !c.DISCORD_CLIENT_ID, "DISCORD_CLIENT_ID", "set DISCORD_TOKEN and DISCORD_CLIENT_ID together");
-  need(c.DISCORD_TOKEN || c.MEET_RECORDER_URL, "DISCORD_TOKEN", "nothing to run: set DISCORD_TOKEN (Discord /record) or MEET_RECORDER_URL (Google Meet)");
+  need(c.DISCORD_TOKEN || c.MEET_RECORDER_URL, "DISCORD_TOKEN", "nothing to run: set DISCORD_TOKEN (Discord) or MEET_RECORDER_URL (Google Meet)");
   const api = c.API_KEYS.keys.length > 0;
+  if (c.DISCORD_TOKEN) need(api, "API_KEYS", "DISCORD_TOKEN is set but API_KEYS is empty; Discord recordings start only over the API");
   need(!c.MEET_RECORDER_URL === !c.MEET_RECORDER_TOKEN, "MEET_RECORDER_TOKEN", "set MEET_RECORDER_URL and MEET_RECORDER_TOKEN together");
   if (c.MEET_RECORDER_URL) need(api, "API_KEYS", "MEET_RECORDER_URL is set but API_KEYS is empty; set API_KEYS or unset MEET_RECORDER_URL");
   if (api) need(c.MEET_RECORDER_URL || c.DISCORD_TOKEN, "API_KEYS", "the API starts recordings: set MEET_RECORDER_URL and MEET_RECORDER_TOKEN, or DISCORD_TOKEN");
@@ -144,7 +139,7 @@ function withStorageAliases(env: NodeJS.ProcessEnv): { env: NodeJS.ProcessEnv; d
   return { env: resolved, deprecationWarnings };
 }
 
-/** Settings of the removed web pages, calendar and email; an old .env that still sets them boots and is told. */
+/** Settings of the removed web pages, calendar, email and Discord slash commands; an old .env that still sets them boots and is told. */
 const REMOVED = [
   "PUBLIC_BASE_URL",
   "SESSION_SECRET",
@@ -154,6 +149,10 @@ const REMOVED = [
   "CALENDAR_ICAL_URL",
   "RESEND_API_KEY",
   "EMAIL_FROM",
+  "DISCORD_CLIENT_ID",
+  "DISCORD_GUILD_ID",
+  "MINUTES_CHANNEL_NAME",
+  "FALLBACK_CHANNEL_NAME",
 ] as const;
 
 const removedWarnings = (env: NodeJS.ProcessEnv): string[] =>

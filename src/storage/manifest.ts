@@ -51,17 +51,19 @@ interface ManifestBase {
     transcript?: string;
     summaryFull?: string;
     summaryShort?: string;
-    postedMessageUrl?: string;
   };
   error?: string;
   /** Absent on manifests written before usage was metered. */
   usage?: UsageCounters;
 }
 
-/** A Discord voice channel recording; its minutes are posted in Discord. */
+/**
+ * A Discord voice channel recording; it reports by webhook. Manifests of older builds, started with /record, also
+ * hold commandChannelId and startedBy and have no api; nothing reads those fields and the API never shows them.
+ */
 export interface DiscordManifest extends ManifestBase {
   meet?: undefined;
-  /** Absent on recordings started with /record; the API never shows those. */
+  /** Absent on recordings that older builds started with /record. */
   api?: ApiOwner;
   /** The start request's title. */
   title?: string;
@@ -69,10 +71,6 @@ export interface DiscordManifest extends ManifestBase {
   guildName: string;
   voiceChannelId: string;
   voiceChannelName: string;
-  /** Text channel where /record was used (fallback output); absent on API starts. */
-  commandChannelId?: string;
-  /** Who used /record; absent on API starts. */
-  startedBy?: { id: string; name: string };
 }
 
 /** The API client and owner of a recording started over /api/v1. */

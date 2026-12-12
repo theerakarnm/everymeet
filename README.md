@@ -1,32 +1,31 @@
 # Meeting Minutes Bot
 
-Discord bot that records a voice channel per speaker, uploads the audio to Cloudflare R2, transcribes it with OpenRouter, writes Thai meeting minutes, and posts them to `#meeting-of-minutes` (or `#general`).
-It also records Google Meet calls that a program starts over its HTTP API.
+Meeting minutes engine that records a Discord voice channel per speaker or a Google Meet call, uploads the audio to Cloudflare R2 (or any S3-compatible bucket), transcribes it with OpenRouter, and writes meeting minutes (Thai by default).
+A program starts every recording over its HTTP API and gets the minutes back by webhook and API reads.
 This repo is the open-source engine (AGPL-3.0) that anyone can self-host.
 It serves no web pages: accounts, billing, playback pages and email belong to a hosted service that uses the HTTP API.
 
 ## How it works
 
 ```
-/record ──► bot joins voice ──► per-speaker 24 kHz tracks on one shared timeline (silence kept)
-              │                  └─ every 5 min: finished segment ─► FLAC ─► R2   (crash safety)
-              │
-   auto-end rules: 2h "Continue recording?" button (5 min to click) · channel empty 3 min
-              ▼
-/end ──► per-speaker .ogg + mixed .mp3 ─► R2
-     ──► transcription per speaker (MAI-Transcribe 2, fallback Gemini 3.5 Transcribe)
-     ──► transcript interleaved by time: [00:12:03] Name: ...
-     ──► full Thai summary + short summary (<1500 chars) (Sonnet 5.5, fallback GPT-6.1 Sol Pro)
-     ──► post: embed with short summary, summary-full.md + transcript.txt attached
+POST /api/v1/recordings ──► bot joins voice ──► per-speaker 24 kHz tracks on one shared timeline (silence kept)
+                             │                  └─ every 5 min: finished segment ─► FLAC ─► R2   (crash safety)
+                             │
+   auto-end rules: 2h "Continue recording?" button (5 min to click) · channel empty 3 min · maxDurationMin
+                             ▼
+POST .../stop ──► per-speaker .ogg + mixed .mp3 ─► R2
+              ──► transcription per speaker (MAI-Transcribe 2, fallback Gemini 3.5 Transcribe)
+              ──► transcript interleaved by time: [00:12:03] Name: ...
+              ──► full summary + short summary (<1500 chars) (Sonnet 5.5, fallback GPT-6.1 Sol Pro)
+              ──► webhook minutes.ready; GET .../artifacts serves the files
 ```
 
 **Why per-speaker transcription works well:** Discord gives one audio stream per user, so names come for free and nobody's speech is mixed with another's. Each speaker's speech is packed into requests of up to ~2 minutes (silence skipped, original timestamps remembered), so a 1-hour meeting with 4 people needs roughly 30-40 transcription calls rather than hundreds.
 
-**Finished minutes:** a Discord recording is posted with the full summary and the transcript attached.
-A Google Meet recording reports by webhook, and the API caller reads the summaries, the transcript and short-lived audio links from `GET /api/v1/recordings/{id}/artifacts`.
+**Finished minutes:** every recording reports by webhook, and the API caller reads the summaries, the transcript and short-lived audio links from `GET /api/v1/recordings/{id}/artifacts`.
 The bucket stays private.
 
-**Crash recovery:** if the bot dies mid-meeting, on restart it closes the meeting at the last heartbeat (every 15 s), processes what it has, and marks the post as recovered. Meetings that were mid-processing are retried.
+**Crash recovery:** if the bot dies mid-meeting, on restart it closes the meeting at the last heartbeat (every 15 s), processes what it has, and marks it with the end code `recorder_lost`. Meetings that were mid-processing are retried.
 
 ## Self-hosting
 
@@ -40,10 +39,10 @@ Turn on only the surfaces you need.
 | Surface | Needs |
 |---|---|
 | Every surface | An R2 bucket and an OpenRouter key |
-| Discord bot (`/record`) | A Discord application |
+| Discord over the HTTP API | A Discord bot and `API_KEYS`; for webhooks `WEBHOOK_SECRET` and `WEBHOOK_URL` (or a `webhookUrl` per start) |
 | Google Meet over the HTTP API | A recorder (the `meet/` Worker on Cloudflare Containers, or the self-hosted recorder of the compose profile `meet`) and `API_KEYS`; for webhooks `WEBHOOK_SECRET` and `WEBHOOK_URL` (or a `webhookUrl` per start) |
 
-Discord is optional: a Meet-only engine leaves `DISCORD_TOKEN` and `DISCORD_CLIENT_ID` empty.
+Discord is optional: a Meet-only engine leaves `DISCORD_TOKEN` empty, and a Discord-only engine leaves `MEET_RECORDER_URL` empty.
 
 ### Minimal `.env` per surface
 
@@ -58,11 +57,10 @@ STORAGE_SECRET_ACCESS_KEY=<r2-secret-access-key>
 OPENROUTER_API_KEY=<openrouter-key>
 ```
 
-Discord bot:
+Discord over the HTTP API (with `API_KEYS`, `WEBHOOK_SECRET` and `WEBHOOK_URL` as below):
 
 ```bash
 DISCORD_TOKEN=<bot-token>
-DISCORD_CLIENT_ID=<application-id>
 ```
 
 Google Meet over the HTTP API (with the self-hosted recorder, set `RECORDER_BACKEND=docker` instead of `MEET_RECORDER_URL`):
@@ -89,7 +87,7 @@ R2 holds about 29 MB of mixed audio per meeting hour, plus the per-speaker track
 ### Consent and PDPA
 
 Whoever runs the engine is the one recording people, and is responsible for their consent and for how long the recordings are kept.
-The engine announces every recording (Discord: the command channel and the voice chat; Google Meet: a Thai/English message in the Meet chat), and keeping that notice is your duty.
+The engine announces every recording (Discord: a Thai/English message in the voice channel's chat; Google Meet: a Thai/English message in the Meet chat, or the start's own `consentMessage`), and keeping that notice is your duty.
 Decide a retention period and set an R2 lifecycle rule for it (see Cloudflare R2 below).
 
 ### Upgrading from older builds
@@ -100,14 +98,20 @@ The engine no longer has the playback page with its PIN, the `/meet` page with i
 Remove these settings from `.env`: `PUBLIC_BASE_URL`, `SESSION_SECRET`, `ALLOWED_EMAILS`, `MEET_LOGIN_MAIL_DAILY_CAP`, `MEET_BOT_EMAIL`, `CALENDAR_ICAL_URL`, `RESEND_API_KEY`, `EMAIL_FROM`.
 An old `.env` still boots, and the log names each of them that is still set.
 Google Meet recording now needs `API_KEYS`.
+
+The Discord slash commands `/record` and `/end` and the minutes post in `#meeting-of-minutes` are gone: a Discord recording now starts only over the API (`"platform": "discord"`) and reports by webhook, so a Discord engine needs `API_KEYS`.
+Remove `DISCORD_CLIENT_ID`, `DISCORD_GUILD_ID`, `MINUTES_CHANNEL_NAME` and `FALLBACK_CHANNEL_NAME` from `.env`; the log names each of them that is still set.
+At boot the engine removes the old slash commands from Discord, globally and in every server the bot is in; `npx tsx diag-commands.mts` lists what Discord still holds.
+A Discord client that still shows an old command gets a short private reply that it was removed.
+Finish every `/record` recording, and wait until its minutes are posted, before you upgrade: the new build processes it but posts nothing and sends no webhook for it.
 The calendar's `DATA_DIR/calendar-handled.json` is no longer read and may be deleted; login links lived only in memory, and no R2 prefix belonged only to the removed features.
 Manifests of older recordings keep their PIN hash, starter and recipient addresses; nothing reads them and the API never returns them.
 
 ### 1. Discord application
-1. Discord Developer Portal → New Application → **Bot** → copy the token (`DISCORD_TOKEN`) and the Application ID (`DISCORD_CLIENT_ID`).
+1. Discord Developer Portal → New Application → **Bot** → copy the token (`DISCORD_TOKEN`).
 2. No privileged intents are needed.
-3. Invite URL (OAuth2 → URL Generator): scopes `bot` + `applications.commands`; permissions **View Channels, Send Messages, Embed Links, Attach Files, Connect**.
-4. Create a text channel named `meeting-of-minutes` (optional; falls back to `general`, then the channel where `/record` was used).
+3. Invite URL (OAuth2 → URL Generator): scope `bot`; permissions **View Channels, Send Messages, Connect**.
+4. A start names the server (`guildId`) and the voice channel (`channelId`): turn on Developer Mode in Discord, then right-click the server or the channel → **Copy ID**.
 
 ### 2. Cloudflare R2
 1. Create a bucket (keep public access **off**).
@@ -118,7 +122,6 @@ Manifests of older recordings keep their PIN hash, starter and recipient address
 ```bash
 cp .env.example .env        # fill in values
 docker compose up -d --build
-docker compose exec meeting-bot node dist/register-commands.js   # once (and after changing commands)
 ```
 
 Nginx in front (HTTPS for the HTTP API):
@@ -142,16 +145,13 @@ npm test            # unit + audio pipeline tests (needs ffmpeg)
 npm run dev
 ```
 
-## Commands
-| Command | Who | What |
-|---|---|---|
-| `/record` | anyone in a voice channel | joins and replies *"I am recording the voice in channel {name}"* |
-| `/end` | anyone | stops, processes, posts minutes |
+## Discord recording
 
-Google Meet calls are recorded over the HTTP API, not from Discord (see below).
-A Discord voice channel can also be recorded over the API (`"platform": "discord"` in `POST /api/v1/recordings`, see [docs/api.md](docs/api.md)); its minutes then go by webhook instead of a channel post.
-
-One recording per server at a time.
+A program starts a Discord recording with `POST /api/v1/recordings` and `"platform": "discord"`, a `guildId` and a voice `channelId` (see [docs/api.md](docs/api.md)); the bot must already be in that server.
+The bot has no slash commands.
+When it joins, it posts a Thai/English recording notice and the source link (`SOURCE_CODE_URL`) in the voice channel's chat, plus the start's `consentMessage` as an extra line.
+After 2 hours it asks in the same chat whether to go on, and ends when nobody clicks within 5 minutes, when the channel stays empty for 3 minutes, or at `maxDurationMin`.
+One recording per server at a time; `MAX_CONCURRENT_RECORDINGS` counts Google Meet recordings only.
 
 ## Files in R2
 ```
@@ -201,7 +201,6 @@ Never commit it and never log it.
    Copy the session to `./secrets/meet-auth.json`, then run `chown 1000:1000` and `chmod 600` on it.
    Also set `API_KEYS` and the webhook settings (see HTTP API below).
    Run `docker compose up -d --build`.
-6. Run `npm run register` once after the deploy so Discord drops the old `/record-meet` command (in the container: `docker compose exec meeting-bot node dist/register-commands.js`).
 
 ### Deploy from podman
 
@@ -287,7 +286,7 @@ See [docs/api.md](docs/api.md) for the endpoints, the Recording object, errors, 
 - **Runtime is Node 22, not Bun.** `@discordjs/voice` requires Node ≥ 22.12 for receiving audio and for Discord's voice encryption (DAVE, via the bundled `@snazzah/davey`). Hono serves the HTTP API.
 - **Discord doesn't officially document receiving audio.** `@discordjs/voice` supports it, but a Discord change could break it; pin versions and test after upgrades.
 - **Check the MAI-Transcribe 2 price unit.** OpenRouter lists its price as `0.1` without a clear unit. Run one short meeting and check `usage.cost` in the OpenRouter dashboard. If it turns out to be per request, raise `maxChunk` in `src/pipeline/plan.ts`.
-- **Consent / PDPA:** for Discord the bot announces recording in the command channel and the voice channel chat; for Google Meet it posts a notice in the Meet chat. Decide a retention period and set an R2 lifecycle rule accordingly.
+- **Consent / PDPA:** for Discord the bot announces recording in the voice channel's chat; for Google Meet it posts a notice in the Meet chat. Decide a retention period and set an R2 lifecycle rule accordingly.
 - Disk: up to ~170 MB per speaker-hour of temporary raw audio (silence is stored sparsely); removed after posting when `CLEANUP_LOCAL=true`.
 
 ## License

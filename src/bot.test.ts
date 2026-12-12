@@ -1,7 +1,7 @@
 /**
- * Drives the bot the way Discord would: slash commands, buttons, voice packets and
- * people joining/leaving, with the clock under test control. Voice, R2 and the
- * processing pipeline are replaced by fakes; everything in between is the real code.
+ * Drives the bot the way the API and Discord would: starts and stops over the HTTP API, buttons, voice packets
+ * and people joining/leaving, with the clock under test control. Voice and R2 are replaced by fakes, and finished
+ * recordings are collected instead of processed; everything in between is the real code.
  */
 import { afterEach, beforeEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
@@ -12,7 +12,8 @@ import OpusScript from "opusscript";
 import { flush, mockR2, r2 } from "./test/setup.js";
 
 let r2Down = false;
-mockR2({ failPuts: () => r2Down });
+// Only the manifest: the owner list write retries with real waits, which the frozen clock would hold.
+mockR2({ failPuts: (key) => r2Down && key.endsWith("manifest.json") });
 // Above the longest test, so only the test of a start's own limit meets one.
 process.env.MEET_MAX_DURATION_MIN = "360";
 
@@ -54,12 +55,6 @@ mock.module("@discordjs/voice", {
 });
 
 const finished: any[] = [];
-mock.module(new URL("./pipeline/run.js", import.meta.url).href, {
-  namedExports: {
-    processMeeting: async (_client: unknown, m: any) => void finished.push(structuredClone(m)),
-    recoverUnfinished: async () => {},
-  },
-});
 
 const { handleInteraction, handleVoiceStateUpdate } = await import("./interactions.js");
 const { activeSessions, startDiscordRecording } = await import("./recorder/session.js");
@@ -120,7 +115,6 @@ function makeServer(o: { canJoin?: boolean } = {}) {
   guild.channels.cache.set(textChannel.id, textChannel);
   guilds.set(gid, guild);
   const voiceChat = () => voicePosts.map((p) => (typeof p === "string" ? p : p.content as string));
-  const client: any = { channels: { fetch: async (id: string) => (id === textChannel.id ? textChannel : null) } };
 
   const person = (id: string, displayName: string, bot = false) => {
     const m = { id, displayName, user: { id, bot, username: displayName }, voice: { channel: null as any } };
@@ -140,33 +134,25 @@ function makeServer(o: { canJoin?: boolean } = {}) {
     voiceUpdate(m, voice.id, null);
   };
 
-  const command = async (name: "record" | "end", member: any, options: Record<string, string> = {}) => {
+  /** A slash command that a Discord client still shows from an older build. */
+  const slashCommand = async (name: string, member: any) => {
     const replies: any[] = [];
     const i: any = {
       commandName: name,
-      options: { getString: (n: string) => options[n] ?? null },
       member,
       guild,
-      guildId: guild.id,
-      channelId: textChannel.id,
       replied: false,
       deferred: false,
       isChatInputCommand: () => true,
-      inCachedGuild: () => true,
       isButton: () => false,
       isRepliable: () => true,
       reply: async (p: any) => {
         i.replied = true;
         replies.push(p);
       },
-      deferReply: async () => {
-        i.deferred = true;
-      },
-      editReply: async (p: any) => void replies.push(p),
     };
-    await handleInteraction(client, i);
-    await flush();
-    return replies.map((r) => (typeof r === "string" ? { content: r } : r));
+    await handleInteraction(i);
+    return replies;
   };
 
   const clickContinue = async (member: any) => {
@@ -183,7 +169,7 @@ function makeServer(o: { canJoin?: boolean } = {}) {
       update: async (p: any) => void responses.push(p),
       reply: async (p: any) => void responses.push(p),
     };
-    await handleInteraction(client, i);
+    await handleInteraction(i);
     return responses;
   };
 
@@ -200,7 +186,7 @@ function makeServer(o: { canJoin?: boolean } = {}) {
   };
 
   const session = () => activeSessions.get(guild.id);
-  return { guild, voice, textChannel, sent, edits, voicePosts, voiceSend, voiceChat, person, join, leave, command, clickContinue, speak, session };
+  return { guild, voice, textChannel, sent, edits, voicePosts, voiceSend, voiceChat, person, join, leave, slashCommand, clickContinue, speak, session };
 }
 
 const encoder = new OpusScript(48000, 2, OpusScript.Application.VOIP);
@@ -214,6 +200,24 @@ function opusPackets(seconds: number): Buffer[] {
   const packet = Buffer.from(encoder.encode(frame, 960));
   return Array.from({ length: Math.round(seconds * 50) }, () => packet);
 }
+
+// ---- starts over the API ---------------------------------------------------------
+
+const app = createApp({
+  startDiscord: (id, start) => startDiscordRecording(discordClient, id, start, (m) => void finished.push(structuredClone(m))),
+});
+const SERVICE = `Bearer ${"k".repeat(40)}`;
+const OPS = `Bearer ${"o".repeat(40)}`;
+const request = (path: string, o: { body?: object; auth?: string; method?: string } = {}) =>
+  app.request(`/api/v1${path}`, {
+    method: o.method ?? (o.body ? "POST" : "GET"),
+    headers: { authorization: o.auth ?? SERVICE, "content-type": "application/json" },
+    body: o.body ? JSON.stringify(o.body) : undefined,
+  });
+const startIn = (s: ReturnType<typeof makeServer>, over: Record<string, unknown> = {}, auth = SERVICE) =>
+  request("/recordings", { auth, body: { platform: "discord", guildId: s.guild.id, channelId: s.voice.id, ownerId: "team-1", ...over } });
+const hooksOf = (id: string) => pendingWebhooks().map((e) => JSON.parse(e.body)).filter((b) => b.data.id === id).map((b) => b.type);
+const errorOf = async (res: Response) => [res.status, (await res.json()).error.code];
 
 const lastFinished = () => finished.at(-1);
 const advance = async (ms: number) => {
@@ -232,87 +236,29 @@ afterEach(async () => {
   mock.timers.reset();
 });
 
-// ---- commands ---------------------------------------------------------------
+// ---- slash commands of older builds ------------------------------------------
 
-test("/record outside a voice channel is refused", async () => {
+test("a slash command left over from an older build gets a short private reply that it was removed, and starts nothing", async () => {
   const s = makeServer();
   const alice = s.person("alice", "Alice");
-  const [reply] = await s.command("record", alice);
-  assert.match(reply.content, /Join a voice channel first/);
+  s.join(alice);
+  const [reply] = await s.slashCommand("record", alice);
+  assert.match(reply.content, /Slash commands were removed/);
   assert.ok(reply.flags, "only the caller sees it");
   assert.equal(s.session(), undefined);
 });
 
-test("/record joins the caller's channel and announces it", async () => {
+test("if storage is down at the start, the start fails and does not stay half-started", async () => {
   const s = makeServer();
-  const alice = s.person("alice", "Alice");
-  s.join(alice);
-  const replies = await s.command("record", alice);
-  assert.equal(replies.at(-1).content, "I am recording the voice in channel daily-standup");
-  assert.ok(s.voiceChat().some((t) => t.includes("This voice channel is being recorded")), "the notice is in the voice channel's chat");
-
-  const joined = joins.at(-1)!.options;
-  assert.equal(joined.channelId, s.voice.id);
-  assert.equal(joined.selfDeaf, false, "the bot must not be deafened, or it hears nothing");
-  assert.ok(s.session());
-  assert.ok(r2.has(keys.manifest(s.session()!.id)), "meeting is registered in R2 right away");
-});
-
-test("anyone can /record, but only one recording per server; other servers are independent", async () => {
-  const s = makeServer();
-  const alice = s.person("alice", "Alice");
-  const bob = s.person("bob", "Bob");
-  s.join(alice);
-  s.join(bob);
-  await s.command("record", alice);
-  const [again] = await s.command("record", bob);
-  assert.match(again.content, /already recording in \*\*daily-standup\*\*/);
-
-  const other = makeServer();
-  const carol = other.person("carol", "Carol");
-  other.join(carol);
-  assert.equal((await other.command("record", carol)).at(-1).content, "I am recording the voice in channel daily-standup");
-  assert.notEqual(other.session()!.id, s.session()!.id);
-});
-
-test("/end by anyone stops the recording and hands it to processing", async () => {
-  const s = makeServer();
-  const alice = s.person("alice", "Alice");
-  const dave = s.person("dave", "Dave"); // not even in the voice channel
-  s.join(alice);
-  await s.command("record", alice);
-  const id = s.session()!.id;
-  await advance(10 * MIN);
-
-  const [reply] = await s.command("end", dave);
-  assert.match(reply.content, /stopped/);
-  assert.match(reply.content, /#meeting-of-minutes/);
-  assert.equal(s.session(), undefined);
-  assert.equal(joins.at(-1)!.connection.destroyed, true, "the bot leaves the channel");
-
-  const m = lastFinished();
-  assert.equal(m.id, id);
-  assert.equal(m.status, "processing");
-  assert.match(m.endReason, /ended by Dave with \/end/);
-  assert.equal(m.endedAt - m.startedAt, 10 * MIN);
-  assert.equal(JSON.parse(r2.get(keys.manifest(id))!.toString()).status, "processing");
-
-  const [nothing] = await s.command("end", dave);
-  assert.match(nothing.content, /Nothing is being recorded/);
-});
-
-test("if R2 is down at /record the bot says so and does not stay half-started", async () => {
-  const s = makeServer();
-  const alice = s.person("alice", "Alice");
-  s.join(alice);
   r2Down = true;
-  const replies = await s.command("record", alice);
-  assert.match(replies.at(-1).content, /couldn't join/);
-  assert.equal(s.session(), undefined, "no leftover session blocks the next /record");
+  try {
+    assert.equal((await startIn(s)).status, 503);
+  } finally {
+    r2Down = false;
+  }
+  assert.equal(s.session(), undefined, "no leftover session blocks the next start");
   assert.equal(joins.at(-1)!.connection.destroyed, true, "the bot leaves the channel again");
-
-  r2Down = false;
-  assert.equal((await s.command("record", alice)).at(-1).content, "I am recording the voice in channel daily-standup");
+  assert.equal((await startIn(s)).status, 201);
 });
 
 // ---- recording ---------------------------------------------------------------
@@ -323,7 +269,7 @@ test("each speaker gets their own track, placed at the real time they spoke; bot
   const bob = s.person("bob", "Bob");
   const music = s.person("music", "MusicBot", true);
   for (const m of [alice, bob, music]) s.join(m);
-  await s.command("record", alice);
+  await startIn(s);
 
   await advance(5_000);
   await s.speak(alice, 2);
@@ -332,7 +278,7 @@ test("each speaker gets their own track, placed at the real time they spoke; bot
   await s.speak(music, 1);
   await advance(30_000);
   await s.speak(alice, 1);
-  await s.command("end", alice);
+  await s.session()!.end("stopped", "ended by the test");
 
   const m = lastFinished();
   assert.deepEqual(Object.keys(m.participants).sort(), ["alice", "bob"]);
@@ -354,7 +300,7 @@ test("finished 5-minute segments are backed up to R2 while the meeting is still 
   const s = makeServer();
   const alice = s.person("alice", "Alice");
   s.join(alice);
-  await s.command("record", alice);
+  await startIn(s);
   const id = s.session()!.id;
   await advance(10_000);
   await s.speak(alice, 2);
@@ -380,7 +326,7 @@ test("after 2 hours it asks to continue, and ends 5 minutes later if nobody clic
   const s = makeServer();
   const alice = s.person("alice", "Alice");
   s.join(alice);
-  await s.command("record", alice);
+  await startIn(s);
 
   await advance(120 * MIN - 1_000);
   assert.equal(promptOf(s).length, 0);
@@ -404,7 +350,7 @@ test("anyone clicking Continue keeps the same recording, and it asks again 2 hou
   const bob = s.person("bob", "Bob");
   s.join(alice);
   s.join(bob);
-  await s.command("record", alice);
+  await startIn(s);
   const id = s.session()!.id;
 
   await advance(120 * MIN);
@@ -427,7 +373,7 @@ test("when everyone leaves for 3 minutes the recording ends", async () => {
   const bob = s.person("bob", "Bob");
   s.join(alice);
   s.join(bob);
-  await s.command("record", alice);
+  await startIn(s);
 
   s.leave(alice);
   await advance(5 * MIN);
@@ -444,7 +390,7 @@ test("rejoining within 3 minutes resets the timer and keeps the same recording",
   const s = makeServer();
   const alice = s.person("alice", "Alice");
   s.join(alice);
-  await s.command("record", alice);
+  await startIn(s);
   const id = s.session()!.id;
 
   s.leave(alice);
@@ -467,29 +413,11 @@ test("a bot left alone in the channel does not count as a participant", async ()
   const music = s.person("music", "MusicBot", true);
   s.join(alice);
   s.join(music);
-  await s.command("record", alice);
+  await startIn(s);
   s.leave(alice);
   await advance(3 * MIN);
   assert.equal(s.session(), undefined);
 });
-
-// ---- starts over the API ---------------------------------------------------------
-
-const app = createApp({
-  startDiscord: (id, start) => startDiscordRecording(discordClient, id, start, (m) => void finished.push(structuredClone(m))),
-});
-const SERVICE = `Bearer ${"k".repeat(40)}`;
-const OPS = `Bearer ${"o".repeat(40)}`;
-const request = (path: string, o: { body?: object; auth?: string; method?: string } = {}) =>
-  app.request(`/api/v1${path}`, {
-    method: o.method ?? (o.body ? "POST" : "GET"),
-    headers: { authorization: o.auth ?? SERVICE, "content-type": "application/json" },
-    body: o.body ? JSON.stringify(o.body) : undefined,
-  });
-const startIn = (s: ReturnType<typeof makeServer>, over: Record<string, unknown> = {}, auth = SERVICE) =>
-  request("/recordings", { auth, body: { platform: "discord", guildId: s.guild.id, channelId: s.voice.id, ownerId: "team-1", ...over } });
-const hooksOf = (id: string) => pendingWebhooks().map((e) => JSON.parse(e.body)).filter((b) => b.data.id === id).map((b) => b.type);
-const errorOf = async (res: Response) => [res.status, (await res.json()).error.code];
 
 test("an API start joins the voice channel, posts the notice with the source link and the start's own message without pings, and reports recording.started", async () => {
   const s = makeServer();
@@ -502,8 +430,11 @@ test("an API start joins the voice channel, posts the notice with the source lin
   assert.equal(body.channelId, s.voice.id);
   assert.equal(body.title, "Standup");
   assert.equal(body.state, "recording");
-  assert.equal(joins.at(-1)!.options.channelId, s.voice.id);
+  const joined = joins.at(-1)!.options;
+  assert.equal(joined.channelId, s.voice.id);
+  assert.equal(joined.selfDeaf, false, "the bot must not be deafened, or it hears nothing");
   assert.equal(s.session()!.id, body.id);
+  assert.ok(r2.has(keys.manifest(body.id)), "the recording is in storage right away");
 
   const [notice] = s.voicePosts;
   assert.deepEqual(notice.content.split("\n"), [
@@ -549,6 +480,10 @@ test("one recording per server: a second start, even at the same moment, answers
   assert.deepEqual(again.error, { code: "already_recording", message: "This Discord server is already being recorded.", recordingId: id });
   assert.equal((await (await startIn(s, {}, OPS)).json()).error.recordingId, undefined, "another client does not learn the id");
   assert.equal(joins.filter((j) => j.options.guildId === s.guild.id).length, 1, "the bot joined once");
+  const other = makeServer();
+  const started = await startIn(other);
+  assert.equal(started.status, 201, "other servers are independent");
+  assert.notEqual((await started.json()).id, id);
 });
 
 test("a join that fails answers 503, sends no recording.started, and leaves nothing behind", async () => {
@@ -572,6 +507,7 @@ test("a stop over the API answers at once, the recording ends as stopped, and it
   const { id } = await (await startIn(s)).json();
   await advance(MIN);
   await s.speak(alice, 2);
+  await advance(9 * MIN);
   assert.equal((await request(`/recordings/${id}/stop`, { method: "POST", auth: OPS })).status, 404);
   const stopped = await request(`/recordings/${id}/stop`, { method: "POST" });
   assert.equal(stopped.status, 202);

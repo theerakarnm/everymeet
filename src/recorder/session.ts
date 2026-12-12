@@ -27,7 +27,6 @@ import { config, SAMPLE_RATE, SEGMENT_SAMPLES } from "../config.js";
 import type { RecordingState } from "../meet/protocol.js";
 import { emptyProcessingUsage, type UsageCounters } from "../pipeline/usage.js";
 import { meetingDir, saveEverywhere, saveLocal, type ApiOwner, type DiscordManifest, type EndCode, type Manifest } from "../storage/manifest.js";
-import { newSessionId } from "../util/pin.js";
 import { logger } from "../util/log.js";
 import { TrackWriter, segmentPath } from "./track-writer.js";
 import { SegmentUploader } from "./segment-uploader.js";
@@ -95,9 +94,6 @@ export async function startDiscordRecording(client: Client, id: string, start: D
   return MeetingSession.start({ id, guild, channel, title: start.title, api: start.api, onFinished });
 }
 
-/** How a recording came to be: an API start, or /record in a text channel. */
-type Origin = { api: ApiOwner; title?: string } | { commandChannelId: string; startedBy: { id: string; name: string } };
-
 export class MeetingSession {
   readonly manifest: DiscordManifest;
   private connection!: VoiceConnection;
@@ -117,7 +113,7 @@ export class MeetingSession {
     id: string,
     private readonly guild: Guild,
     channel: VoiceBasedChannel,
-    origin: Origin,
+    origin: { api: ApiOwner; title?: string },
     private readonly onFinished: OnFinished,
   ) {
     this.startedAtMs = Date.now();
@@ -139,8 +135,8 @@ export class MeetingSession {
   }
 
   /** Joins `channel` and records it. Throws DiscordRefused("already_recording") when the guild already records. */
-  static async start(opts: { id?: string; guild: Guild; channel: VoiceBasedChannel; onFinished: OnFinished } & Origin): Promise<MeetingSession> {
-    const { id = newSessionId(), guild, channel, onFinished, ...origin } = opts;
+  static async start(opts: { id: string; guild: Guild; channel: VoiceBasedChannel; title?: string; api: ApiOwner; onFinished: OnFinished }): Promise<MeetingSession> {
+    const { id, guild, channel, onFinished, ...origin } = opts;
     // Checked and reserved in one synchronous block, so two starts for one guild cannot both pass.
     if (activeSessions.has(guild.id)) throw new DiscordRefused("already_recording");
     const s = new MeetingSession(id, guild, channel, origin, onFinished);
@@ -148,7 +144,7 @@ export class MeetingSession {
     let indexKey: string | undefined;
     try {
       // Listed before the bot joins: a recording that the owner list misses would never show up in /usage.
-      if (s.manifest.api) indexKey = await writeOwnerIndex(s.manifest.api.client, s.manifest.api.ownerId, s.manifest);
+      indexKey = await writeOwnerIndex(origin.api.client, origin.api.ownerId, s.manifest);
       await s.join(channel);
       await saveEverywhere(s.manifest);
     } catch (err) {

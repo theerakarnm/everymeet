@@ -46,7 +46,7 @@ const { SAMPLE_RATE } = await import("../config.js");
 
 const NOW = Date.UTC(2026, 10, 21, 3, 0, 0);
 let processing: Promise<void> | undefined;
-const app = createApp({ startMeet: (id, meet) => MeetSession.start(id, meet, (m) => { processing = processMeeting({} as any, m); }) });
+const app = createApp({ startMeet: (id, meet) => MeetSession.start(id, meet, (m) => { processing = processMeeting(m); }) });
 const SERVICE = `Bearer ${"k".repeat(40)}`;
 const OPS = `Bearer ${"o".repeat(40)}`;
 const api = (path: string, auth = SERVICE) => app.request(`/api/v1${path}`, { headers: { authorization: auth, "x-forwarded-for": "10.8.0.1" } });
@@ -155,7 +155,7 @@ test("failed processing reports its spend in recording.failed, and a rerun after
     billing = BILLED;
     const m = savedManifest(id);
     await saveEverywhere({ ...m, status: "processing" });
-    await recoverUnfinished({} as any, "meet");
+    await recoverUnfinished("meet");
     const deadline = performance.now() + 20_000;
     while (savedManifest(id).status !== "done" && performance.now() < deadline) await flush();
 
