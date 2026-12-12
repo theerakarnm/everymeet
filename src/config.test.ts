@@ -117,3 +117,13 @@ test("artifact links last 900 s unless ARTIFACT_URL_TTL_SEC sets 60 s to 7 days,
     assert.match(errorOf({ ...withApi, ARTIFACT_URL_TTL_SEC: bad }), /Invalid environment configuration[\s\S]*ARTIFACT_URL_TTL_SEC/, bad);
   }
 });
+
+test("at most 2 Google Meet recordings run at once unless MAX_CONCURRENT_RECORDINGS sets another count, and a bad count stops the boot", () => {
+  const withApi = { ...base, ...recorder, API_KEYS: `service:${KEY}` };
+  assert.equal(parseConfig(withApi).MAX_CONCURRENT_RECORDINGS, 2);
+  assert.equal(parseConfig({ ...withApi, MAX_CONCURRENT_RECORDINGS: "" }).MAX_CONCURRENT_RECORDINGS, 2);
+  assert.equal(parseConfig({ ...withApi, MAX_CONCURRENT_RECORDINGS: "5" }).MAX_CONCURRENT_RECORDINGS, 5);
+  for (const bad of ["0", "1.5", "many"]) {
+    assert.match(errorOf({ ...withApi, MAX_CONCURRENT_RECORDINGS: bad }), /Invalid environment configuration[\s\S]*MAX_CONCURRENT_RECORDINGS/, bad);
+  }
+});

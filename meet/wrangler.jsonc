@@ -12,7 +12,7 @@
       // Deploys from podman use a gitignored wrangler.deploy.jsonc whose image is the pushed registry tag (README).
       "image": "./Dockerfile",
       "instance_type": "standard-2",
-      // Cost guardrail: at most two Meet recordings at the same time across all servers.
+      // Cost guardrail: at most two Meet recordings at the same time; must match the engine's MAX_CONCURRENT_RECORDINGS.
       "max_instances": 2
     }
   ],

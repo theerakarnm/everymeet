@@ -8,6 +8,8 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dataDir, FAKE_MEET_AUTH, fakeMeetRecorder, flush, mockR2, r2 } from "../test/setup.js";
 
+// Not the default 2, so the limit test shows that the cap comes from the configuration.
+process.env.MAX_CONCURRENT_RECORDINGS = "3";
 mockR2();
 const worker = fakeMeetRecorder();
 const { MeetSession, MeetRefused, activeMeets } = await import("./session.js");
@@ -296,19 +298,24 @@ test("a broken session file is reported without quoting it, before any recorder 
   }
 });
 
-test("one recording per Meet call and at most two at once; refused starts reach no recorder, and a finished call frees its slot", async () => {
+test("one recording per Meet call and at most MAX_CONCURRENT_RECORDINGS at once; refused starts reach no recorder, and a finished call frees its slot", async () => {
   const first = await harness().start();
   const other = { url: "https://meet.google.com/pqr-stuv-wxy", code: "pqr-stuv-wxy" };
-  const third = { url: "https://meet.google.com/xyz-abcd-efg", code: "xyz-abcd-efg" };
+  const third = { url: "https://meet.google.com/lmn-opqr-stu", code: "lmn-opqr-stu" };
+  const fourth = { url: "https://meet.google.com/xyz-abcd-efg", code: "xyz-abcd-efg" };
   const before = worker.requests.length;
   await assert.rejects(harness().start(), (err) => err instanceof MeetRefused && err.reason === "already_recording");
   assert.equal(worker.requests.length, before, "nothing sent for a refused start");
   await harness(other).start();
-  await assert.rejects(harness(third).start(), (err) => err instanceof MeetRefused && err.reason === "busy");
-  assert.equal(activeMeets.size, 2);
+  await harness(third).start();
+  await assert.rejects(
+    harness(fourth).start(),
+    (err) => err instanceof MeetRefused && err.reason === "busy" && err.message === "at most 3 Google Meet recordings run at once",
+  );
+  assert.equal(activeMeets.size, 3);
   remote(first.id).status = { state: "ended", segments: [], end: { reason: "denied", leftCleanly: true } };
   await advance(15_000);
-  assert.ok(await harness(third).start(), "the slot is free again");
+  assert.ok(await harness(fourth).start(), "the slot is free again");
 });
 
 test("an API recording reports a failed chat notice and its end by webhook", async () => {

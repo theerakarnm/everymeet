@@ -69,6 +69,8 @@ const schema = z.object({
   MEET_AUTH_STATE_FILE: z.preprocess(blank, z.string().optional()),
   /** A Google Meet recording ends after this many minutes. */
   MEET_MAX_DURATION_MIN: z.coerce.number().positive().max(MEET_MAX_DURATION_LIMIT_MIN).default(240),
+  /** Google Meet recordings at once; keep it equal to the recorder's own cap (max_instances in meet/wrangler.jsonc). */
+  MAX_CONCURRENT_RECORDINGS: z.preprocess(blank, z.coerce.number().int().min(1).default(2)),
   /** API clients as name:key pairs, comma separated; a name may appear twice to rotate its key. /api/v1 is off when unset. Secrets: never log them. */
   API_KEYS: z.preprocess(blank, z.string().optional()).transform(parseApiKeys),
   /** Requests per minute for each API client. */

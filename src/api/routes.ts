@@ -4,7 +4,7 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";
 import { config } from "../config.js";
 import { parseMeetUrl } from "../meet/meet-url.js";
-import { activeMeets, LONGEST_MEET_MS, MAX_MEET_RECORDINGS, MeetRefused, StorageUnavailable, type MeetSession, type StartMeet } from "../meet/session.js";
+import { activeMeets, LONGEST_MEET_MS, MeetRefused, StorageUnavailable, type MeetSession, type StartMeet } from "../meet/session.js";
 import { transcriptEntrySchema, type TranscriptEntry } from "../pipeline/transcribe.js";
 import { listPrefix } from "../pipeline/usage.js";
 import { artifactsOf } from "../storage/artifacts.js";
@@ -206,7 +206,7 @@ export function apiRoutes(deps: { startMeet: StartMeet }): Hono<ApiEnv> {
       }
       if (err instanceof MeetRefused) {
         c.header("Retry-After", "60");
-        return fail(c, 503, "busy", `At most ${MAX_MEET_RECORDINGS} Google Meet recordings run at once.`);
+        return fail(c, 503, "busy", `At most ${config().MAX_CONCURRENT_RECORDINGS} Google Meet recordings run at once.`);
       }
       log.error(`API client ${client} could not start a recording`, err);
       return fail(c, 503, "recorder_unavailable", "The recorder could not be started; try again.");

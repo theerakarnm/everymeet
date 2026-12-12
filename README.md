@@ -79,7 +79,8 @@ The engine checks these rules at boot and names every missing setting.
 
 ### Cost
 
-At most 2 Google Meet recordings run at once (`MAX_MEET_RECORDINGS`), so the recorder bill has a fixed ceiling.
+At most `MAX_CONCURRENT_RECORDINGS` Google Meet recordings run at once (default 2), so the recorder bill has a fixed ceiling.
+Keep it equal to `max_instances` in `meet/wrangler.jsonc`, the recorder's own cap.
 A Meet recording costs about $0.08 per recording hour for the container (standard-2), plus transcription and summary on OpenRouter for every recording, Discord included.
 R2 holds about 29 MB of mixed audio per meeting hour, plus the per-speaker tracks and the 5-minute segments.
 
@@ -172,7 +173,7 @@ It does not use Discord at all.
 A program starts a recording with `POST /api/v1/recordings` (see [docs/api.md](docs/api.md)); there is no page or calendar trigger in the engine.
 Accounts, billing, and per-customer limits belong to the hosted service that uses the engine's API, not to the engine.
 The engine reports by signed webhooks (`recording.notice_failed`, `recording.ended`, `minutes.ready`, `recording.failed`, `recording.deleted`), and a caller without a webhook URL reads the state by polling.
-At most 2 Meet recordings run at once and only one per Meet call; a further start is refused with `409` or `503`.
+At most `MAX_CONCURRENT_RECORDINGS` Meet recordings run at once (default 2) and only one per Meet call; a further start is refused with `409` or `503`.
 The recorder runs on Cloudflare Containers (`meet/`): a Worker, one Durable Object per recording, and a Playwright Chromium container (standard-2, about $0.08 per recording hour).
 The only recording notice is the Thai/English message the bot posts in the Meet chat.
 If it cannot post it, the engine sends `recording.notice_failed`, and the API caller must tell the participants; a caller without a webhook URL never gets that event, so give every recording a webhook URL when you rely on it.

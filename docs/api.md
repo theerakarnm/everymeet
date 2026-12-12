@@ -51,7 +51,7 @@ Programs act on `code`; `message` is for people and may change.
 | `window_too_large` | 422 | `GET /usage` found more than 5000 recordings of the owner in or near the window; ask for a shorter window. |
 | `rate_limited` | 429 | Too many requests; see `Retry-After`. |
 | `internal_error` | 500 | Something went wrong in the engine; try again. |
-| `busy` | 503 | The engine already runs its maximum of Google Meet recordings; `Retry-After: 60`. |
+| `busy` | 503 | The engine already runs its maximum of Google Meet recordings (`MAX_CONCURRENT_RECORDINGS`); `Retry-After: 60`. |
 | `storage_unavailable` | 503 | The storage could not be written, so no recording was started; try again. |
 | `recorder_unavailable` | 503 | The recorder could not be started or reached; try again. |
 
@@ -176,7 +176,7 @@ Response `201 Created` with `Location: /api/v1/recordings/q3Vx8mZ0aB1cD2eF`:
 }
 ```
 
-The engine records one call per Meet code and at most 2 calls at once.
+The engine records one call per Meet code and at most `MAX_CONCURRENT_RECORDINGS` calls at once (default 2).
 A second start for the same code answers 409 `already_recording`; a start over the limit answers 503 `busy`.
 
 ## GET /recordings/{id}
