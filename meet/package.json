@@ -7,7 +7,7 @@
   "engines": { "node": ">=22.12.0" },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json",
-    "test": "node --import tsx --test 'worker/**/*.test.ts' 'bot/**/*.test.ts'",
+    "test": "node --import tsx --test 'worker/**/*.test.ts' 'bot/**/*.test.ts' 'docker/**/*.test.ts'",
     "build:bot": "esbuild bot/runner.ts bot/login.ts --bundle --platform=node --target=node22 --format=esm --external:playwright --outdir=dist --out-extension:.js=.mjs",
     "image:local": "npm run build:bot && podman build -t meet-recorder:local .",
     "meet:login": "npm run image:local && mkdir -p auth && podman run --rm -it -p 127.0.0.1:6080:6080 -v \"$PWD/auth:/out\" meet-recorder:local login"
