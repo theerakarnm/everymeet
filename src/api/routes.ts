@@ -18,6 +18,7 @@ import { SESSION_ID_RE } from "../util/pin.js";
 import { clientIp } from "../web/client-ip.js";
 import { RateLimit } from "../web/rate-limit.js";
 import { findClient } from "./clients.js";
+import { optionFields, type RecordingOptions } from "./options.js";
 import { deleteRecording } from "./delete.js";
 import { recordingView, type RecordingView } from "./events.js";
 import { sumUsage, usageTombstoneSchema, type CountedRecording, type UsageTombstone, type UsageWindow } from "./usage.js";
@@ -43,6 +44,7 @@ const startBody = z.strictObject({
     .refine((m) => Object.keys(m).length <= 20, "at most 20 entries")
     .default({}),
   webhookUrl: z.string().max(2000).optional(),
+  ...optionFields,
 });
 
 export const fail = (c: Context, status: ContentfulStatusCode, code: string, message: string) => c.json({ error: { code, message } }, status);
@@ -55,6 +57,15 @@ export async function findRecording(client: string, id: string): Promise<{ m: Me
   const api = m?.meet?.api;
   if (!m?.meet || api?.client !== client) return undefined;
   return { m, api, live };
+}
+
+/** The options a start request asked for, with the engine's duration limit filled in. */
+function recordingOptions(b: Pick<z.infer<typeof startBody>, "language" | "summaryInstructions" | "maxDurationMin">): RecordingOptions {
+  return {
+    language: b.language,
+    ...(b.summaryInstructions === undefined ? {} : { summaryInstructions: b.summaryInstructions }),
+    maxDurationMin: b.maxDurationMin ?? config().MEET_MAX_DURATION_MIN,
+  };
 }
 
 class UsageScanTooLarge extends Error {}
@@ -194,7 +205,7 @@ export function apiRoutes(deps: { startMeet: StartMeet }): Hono<ApiEnv> {
         ...meet,
         title: b.title ?? `Google Meet ${meet.code}`,
         trigger: "api",
-        api: { client, ownerId: b.ownerId, metadata: b.metadata, webhookUrl: hook.url },
+        api: { client, ownerId: b.ownerId, metadata: b.metadata, webhookUrl: hook.url, options: recordingOptions(b) },
       });
     } catch (err) {
       if (err instanceof MeetRefused && err.reason === "already_recording") {

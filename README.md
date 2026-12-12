@@ -182,7 +182,7 @@ The only recording notice is the Thai/English message the bot posts in the Meet 
 If it cannot post it, the engine sends `recording.notice_failed`, and the API caller must tell the participants; that is why a start without a webhook URL is refused.
 The audio is one mixed track, so the transcript has no speaker names and there are no per-speaker files.
 The bot waits up to 15 minutes to be let in and then up to 15 minutes for someone else to join.
-It ends when only the bot has been left for `EMPTY_CHANNEL_TIMEOUT_MIN` after someone else was there, when the bot is removed or the call ends, after `MEET_MAX_DURATION_MIN`, or when the API caller stops it.
+It ends when only the bot has been left for `EMPTY_CHANNEL_TIMEOUT_MIN` after someone else was there, when the bot is removed or the call ends, after `MEET_MAX_DURATION_MIN` or the shorter `maxDurationMin` of its start, or when the API caller stops it.
 The minutes arrive a few minutes after the end.
 
 The bot-account session file (`meet-auth.json`) is a full login credential for the bot Google account.

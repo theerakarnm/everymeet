@@ -78,7 +78,7 @@ Fields without a value are left out.
 | `endCode` | string | Why it ended, for programs; see below. |
 | `endReason` | string | Why it ended, as Thai text for people. |
 | `durationSeconds` | number | Length of the recorded audio, once it ended with audio. |
-| `summaryShort` | string | The short Thai summary in Markdown, in `GET /recordings/{id}` and `minutes.ready` once `done`. |
+| `summaryShort` | string | The short summary in Markdown, in the recording's `language`, in `GET /recordings/{id}` and `minutes.ready` once `done`. |
 | `error` | string | What went wrong, once `state` is `failed`. |
 | `usage` | object or null | What the recording used; see The usage object. Always present; `null` on recordings made before usage was metered. |
 
@@ -139,6 +139,9 @@ Starts a recording: the bot joins the Meet call and records it until it ends or 
 | `ownerId` | yes | Who the recording belongs to in the calling program: 1 to 128 of `A-Z a-z 0-9 . _ -`, starting with a letter or digit. |
 | `metadata` | no | Up to 20 string pairs, keys up to 40 and values up to 500 characters; returned unchanged in every Recording. Do not put personal data in it. |
 | `webhookUrl` | no | Where this recording's webhooks go. |
+| `language` | no | The language of the minutes and the transcription hint, as a BCP-47 tag; default `th`. One of `th`, `en`, `ja`, `ko`, `zh` (Simplified Chinese), `zh-Hant` (Traditional Chinese), `vi`, `id`, `ms`, `lo`, `km`, `my`, `hi`, `de`, `fr`, `es`, `pt`, `it`, `nl`, written exactly so. |
+| `summaryInstructions` | no | Up to 2000 characters of wishes for the minutes, for example what to focus on. Control characters other than tab and line breaks are removed. They cannot change the engine's rules (use only what was said) or the output format. The engine never returns them in an answer or a webhook and never logs them. |
+| `maxDurationMin` | no | The recording ends after this many minutes: an integer from 1 to `MEET_MAX_DURATION_MIN` (default 240), which is also the default. |
 
 Without `webhookUrl` the webhooks go to `WEBHOOK_URL`.
 When neither is there the start answers 400 `invalid_request`: a failed recording notice reaches the caller only by webhook (see `recording.notice_failed`), so every start needs one.
@@ -217,7 +220,7 @@ Answers `200` with the files of a recording whose `state` is `done`; before that
 
 | Field | Meaning |
 | --- | --- |
-| `summaryFull`, `summaryShort` | The full and the short Thai summary in Markdown. |
+| `summaryFull`, `summaryShort` | The full and the short summary in Markdown, in the recording's `language`. |
 | `transcript` | The transcript lines in time order; `null` for a recording processed before the engine wrote the transcript as data. |
 | `transcript[].start`, `transcript[].end` | Seconds from the start of audio capture, at most 3 decimals. |
 | `transcript[].speaker` | The speaker's name; left out for Google Meet, whose one mixed track cannot tell speakers apart. |

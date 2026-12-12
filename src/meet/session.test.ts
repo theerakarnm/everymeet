@@ -240,6 +240,23 @@ test("the bot gives up only after the recorder's own deadline has passed, and re
   assert.deepEqual(hooksFor(s.id).map((h) => h.type), ["recording.failed"]);
 });
 
+test("a recording's own duration limit goes to the recorder, moves the give-up time, and names itself in the end reason", async () => {
+  const api = { ...API_WEBHOOK, options: { language: "th" as const, maxDurationMin: 30 } };
+  const s = await MeetSession.start({ ...MEET, title: "Short", trigger: "api", api }, () => {});
+  assert.equal(remote(s.id).job.maxDurationMs, 30 * MIN);
+  worker.down = true;
+  await advance((15 + 30 + 60) * MIN - 15_000);
+  assert.ok(activeMeets.get(MEET.code), "still following before its own deadline");
+  await advance(15_000);
+  assert.equal(activeMeets.get(MEET.code), undefined, "given up after admit timeout + 30 min + grace, not 240 min");
+
+  worker.down = false;
+  const t = await MeetSession.start({ ...MEET, title: "Short", trigger: "api", api }, () => {});
+  remote(t.id).status = { state: "ended", captureStartedAt: Date.now(), consentPosted: true, segments: [{ index: 0, samples: SAMPLE_RATE }], end: { reason: "max_duration", leftCleanly: true } };
+  await advance(15_000);
+  assert.equal(stored(t.id).endReason, "บันทึกครบเวลาสูงสุด 30 นาที");
+});
+
 test("after a bot restart a Meet recording is re-attached by its Meet code", async () => {
   const h = harness();
   const s = await h.start();

@@ -69,7 +69,7 @@ const schema = z.object({
   MEET_RECORDER_TOKEN: z.preprocess(blank, z.string().min(32).optional()),
   /** Playwright storageState of the bot's Google account (npm run meet:login in meet/). Unset = join as a guest. */
   MEET_AUTH_STATE_FILE: z.preprocess(blank, z.string().optional()),
-  /** A Google Meet recording ends after this many minutes. */
+  /** A recording ends after this many minutes; a start may ask for less (maxDurationMin), never more. */
   MEET_MAX_DURATION_MIN: z.coerce.number().positive().max(MEET_MAX_DURATION_LIMIT_MIN).default(240),
   /** Google Meet recordings at once; keep it equal to the recorder's own cap (max_instances in meet/wrangler.jsonc). */
   MAX_CONCURRENT_RECORDINGS: z.preprocess(blank, z.coerce.number().int().min(1).default(2)),
