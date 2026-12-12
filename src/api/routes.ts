@@ -148,6 +148,8 @@ export function apiRoutes(deps: { startMeet: StartMeet }): Hono<ApiEnv> {
   const perClient = new RateLimit(config().API_RATE_LIMIT_PER_MIN, 60_000);
   const badKeysPerIp = new RateLimit(30, 60_000);
 
+  // Before the key check: AGPL section 13 offers the source to every user of the API.
+  app.get("/source", (c) => c.json({ license: "AGPL-3.0-only", sourceCodeUrl: config().SOURCE_CODE_URL }));
   app.use("*", bodyLimit({ maxSize: 16 * 1024, onError: (c) => fail(c, 413, "body_too_large", "The request body is larger than 16 KB.") }));
   app.use("*", async (c, next) => {
     const auth = c.req.header("authorization");

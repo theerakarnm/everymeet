@@ -62,6 +62,12 @@ test("the old R2_* names still configure Cloudflare R2, with a deprecation warni
   assert.deepEqual(parseConfig({ ...base, ...discord }).deprecationWarnings, []);
 });
 
+test("an old .env that still sets removed settings boots, with one warning per set setting that names it but never its value", () => {
+  const c = parseConfig({ ...base, ...discord, RESEND_API_KEY: "re_mock-resend-value", ALLOWED_EMAILS: "@mock-domain.example.com", SESSION_SECRET: "" });
+  assert.deepEqual(c.deprecationWarnings, ["ALLOWED_EMAILS is no longer used and is ignored", "RESEND_API_KEY is no longer used and is ignored"]);
+  assert.ok(c.deprecationWarnings.every((w) => !w.includes("mock")), "no value");
+});
+
 test("an explicit STORAGE_* setting wins over its R2_* alias", () => {
   const c = parseConfig({ ...base, ...discord, ...mockR2Aliases });
   assert.equal(c.STORAGE_ENDPOINT, "https://storage.example.com");

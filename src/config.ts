@@ -40,7 +40,7 @@ const schema = z.object({
   SUMMARY_MODEL_FALLBACK: z.string().default("openai/gpt-6.1-sol-pro"),
   TRANSCRIBE_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(4),
 
-  /** Where people who use this engine's pages get its source (AGPL section 13); point it at your fork if you change the code. */
+  /** Where users of this engine's API get its source (AGPL section 13), served by GET /api/v1/source; point it at your own source if you change the code. */
   SOURCE_CODE_URL: z.preprocess(blank, z.url().default("https://github.com/theerakarnm/everymeet")),
   WEB_PORT: z.coerce.number().int().default(8787),
   /** Set true when running behind Nginx so the client IP is read from X-Forwarded-For. */
@@ -106,7 +106,7 @@ const schema = z.object({
 });
 
 export type Config = z.infer<typeof schema> & {
-  /** Deprecated settings still in use, named without their values; logged once at boot. */
+  /** Deprecated or removed settings still set, named without their values; logged once at boot. */
   readonly deprecationWarnings: readonly string[];
 };
 
@@ -133,6 +133,21 @@ function withStorageAliases(env: NodeJS.ProcessEnv): { env: NodeJS.ProcessEnv; d
   return { env: resolved, deprecationWarnings };
 }
 
+/** Settings of the removed web pages, calendar and email; an old .env that still sets them boots and is told. */
+const REMOVED = [
+  "PUBLIC_BASE_URL",
+  "SESSION_SECRET",
+  "ALLOWED_EMAILS",
+  "MEET_LOGIN_MAIL_DAILY_CAP",
+  "MEET_BOT_EMAIL",
+  "CALENDAR_ICAL_URL",
+  "RESEND_API_KEY",
+  "EMAIL_FROM",
+] as const;
+
+const removedWarnings = (env: NodeJS.ProcessEnv): string[] =>
+  REMOVED.filter((name) => env[name]).map((name) => `${name} is no longer used and is ignored`);
+
 let cached: Config | undefined;
 
 /** Parses an environment; throws with every problem listed (never a secret value). */
@@ -143,7 +158,7 @@ export function parseConfig(env: NodeJS.ProcessEnv): Config {
     const issues = parsed.error.issues.map((i) => `  ${i.path.join(".")}: ${i.message}`).join("\n");
     throw new Error(`Invalid environment configuration:\n${issues}`);
   }
-  return { ...parsed.data, deprecationWarnings };
+  return { ...parsed.data, deprecationWarnings: [...deprecationWarnings, ...removedWarnings(env)] };
 }
 
 export function config(): Config {
