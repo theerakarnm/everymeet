@@ -138,7 +138,7 @@ test("stop asks the recorder to leave and keeps its reason once the recorder rep
   const rec = remote(s.id);
   rec.status = { state: "recording", captureStartedAt: NOW, consentPosted: true, segments: [] };
   await advance(15_000);
-  await s.end("หยุดโดย dave@example.com จากหน้าเว็บ");
+  await s.requestStop("หยุดโดย dave@example.com จากหน้าเว็บ");
   assert.equal(rec.stopped, true);
   assert.equal(s.stopping, true);
   assert.equal(activeMeets.get(MEET.code), s, "still active until the recorder confirms");
@@ -162,7 +162,7 @@ test("a stop whose reply comes after the poll already saw the end still keeps it
     return realFetch(url, init);
   }) as typeof fetch;
   try {
-    const stopping = s.end("หยุดโดย dave@example.com จากหน้าเว็บ");
+    const stopping = s.requestStop("หยุดโดย dave@example.com จากหน้าเว็บ");
     rec.status = { ...rec.status, state: "ended", segments: [{ index: 0, samples: 60 * SAMPLE_RATE }], end: { reason: "stopped", leftCleanly: true } };
     await advance(15_000);
     reply();
@@ -176,7 +176,7 @@ test("a stop whose reply comes after the poll already saw the end still keeps it
 test("a stop that cannot reach the recorder throws, and the recording goes on", async () => {
   const s = await harness().start();
   worker.down = true;
-  await assert.rejects(s.end("หยุดโดย dave@example.com จากหน้าเว็บ"));
+  await assert.rejects(s.requestStop("หยุดโดย dave@example.com จากหน้าเว็บ"));
   assert.equal(s.stopping, false);
   assert.equal(activeMeets.get(MEET.code), s);
 });

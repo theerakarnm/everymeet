@@ -79,8 +79,8 @@ async function run(client: Client, m: Manifest): Promise<void> {
     usage.storageBytes = totalBytes(stored);
     const artifacts = artifactsOf(keys.meetingPrefix(m.id), stored);
 
-    // 4. The minutes: posted in Discord for /record; a Google Meet recording reports by webhook below.
-    if (!m.meet) {
+    // 4. The minutes: posted in Discord for /record; an API recording reports by webhook below.
+    if (!m.meet && !m.api) {
       const notes: string[] = [];
       if (m.recovered) notes.push("บอทรีสตาร์ทระหว่างประชุม เสียงช่วงท้ายอาจขาดหายไปบางส่วน");
       if (t.failedChunks > 0) notes.push(`ถอดเสียงไม่สำเร็จ ${t.failedChunks} จาก ${t.totalChunks} ช่วง`);
@@ -94,7 +94,7 @@ async function run(client: Client, m: Manifest): Promise<void> {
 
     m.status = "done";
     await saveEverywhere(m);
-    if (m.meet) emitWebhook(m, { type: "minutes.ready", summaryShort: short, artifacts });
+    emitWebhook(m, { type: "minutes.ready", summaryShort: short, artifacts });
     log.info(`done ${m.id} in ${Math.round((Date.now() - started) / 1000)}s`);
     if (config().CLEANUP_LOCAL) rmSync(meetingDir(m.id), { recursive: true, force: true });
   } catch (err) {
@@ -108,11 +108,8 @@ async function run(client: Client, m: Manifest): Promise<void> {
     } catch {
       saveLocal(m);
     }
-    if (m.meet) {
-      emitWebhook(m, { type: "recording.failed" });
-    } else {
-      await notifyFailure(client, m, m.error);
-    }
+    if (!m.meet && !m.api) await notifyFailure(client, m, m.error);
+    else emitWebhook(m, { type: "recording.failed" });
   }
 }
 
@@ -132,6 +129,7 @@ export async function recoverUnfinished(client: Client, source: "meet" | "discor
       log.warn(`recovering ${m.id}: recorder stopped unexpectedly, closing at last heartbeat`);
       m.endedAt = m.heartbeatAt;
       m.endReason = "the bot restarted during the meeting";
+      m.endCode = "recorder_lost";
       m.recovered = true;
       m.status = "processing";
       // Utterances still open at the crash are lost; everything written to disk is kept.
@@ -141,6 +139,7 @@ export async function recoverUnfinished(client: Client, source: "meet" | "discor
         p.segments = p.segments.filter((s) => s * SEGMENT_SAMPLES < end);
       }
       saveLocal(m);
+      emitWebhook(m, { type: "recording.ended" });
     }
     void processMeeting(client, m);
   }

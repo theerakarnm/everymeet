@@ -37,7 +37,7 @@ export async function findOutputChannel(client: Client, m: DiscordManifest): Pro
     ) as GuildTextBasedChannel | undefined;
     if (ch && canPost(ch, guild)) return ch;
   }
-  const fallback = await client.channels.fetch(m.commandChannelId);
+  const fallback = m.commandChannelId ? await client.channels.fetch(m.commandChannelId) : null;
   if (fallback && fallback.isTextBased() && !fallback.isDMBased()) return fallback;
   throw new Error("No text channel available to post the meeting minutes");
 }
@@ -62,7 +62,7 @@ export async function publishMinutes(
       { name: "ระยะเวลา", value: durationTh(seconds), inline: true },
       { name: "ผู้พูด", value: speakers.join(", ").slice(0, 1024) || "-", inline: false },
     )
-    .setFooter({ text: `เริ่มบันทึกโดย ${m.startedBy.name} | จบเพราะ: ${m.endReason ?? "-"}`.slice(0, 2048) });
+    .setFooter({ text: `เริ่มบันทึกโดย ${m.startedBy?.name ?? "-"} | จบเพราะ: ${m.endReason ?? "-"}`.slice(0, 2048) });
 
   const datePart = new Date(m.startedAt).toISOString().slice(0, 10);
   const files = [

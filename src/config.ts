@@ -101,7 +101,7 @@ const schema = z.object({
   const api = c.API_KEYS.keys.length > 0;
   need(!c.MEET_RECORDER_URL === !c.MEET_RECORDER_TOKEN, "MEET_RECORDER_TOKEN", "set MEET_RECORDER_URL and MEET_RECORDER_TOKEN together");
   if (c.MEET_RECORDER_URL) need(api, "API_KEYS", "MEET_RECORDER_URL is set but API_KEYS is empty; set API_KEYS or unset MEET_RECORDER_URL");
-  if (api) need(c.MEET_RECORDER_URL, "API_KEYS", "the API starts Google Meet recordings: set MEET_RECORDER_URL and MEET_RECORDER_TOKEN");
+  if (api) need(c.MEET_RECORDER_URL || c.DISCORD_TOKEN, "API_KEYS", "the API starts recordings: set MEET_RECORDER_URL and MEET_RECORDER_TOKEN, or DISCORD_TOKEN");
   for (const i of c.API_KEYS.invalid) {
     need(false, "API_KEYS", `entry ${i} is not <name>:<key> (name: a-z, 0-9, -, up to 32; key: at least 32 of A-Z a-z 0-9 _ -, used once)`);
   }

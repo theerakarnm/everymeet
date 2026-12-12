@@ -1,11 +1,10 @@
 # everymeet engine HTTP API (v1)
 
-The HTTP API lets another program record Google Meet calls with this engine and get the minutes back.
+The HTTP API lets another program record Google Meet calls and Discord voice channels with this engine and get the minutes back.
 Its base path is `/api/v1` on the engine's public HTTPS origin, for example `https://meet.example.com/api/v1`.
 Requests and responses are JSON, and every message in them is English.
 Times are ISO 8601 in UTC, for example `2026-11-21T03:00:00.000Z`.
 The API exists only when `API_KEYS` is set; without it every `/api/v1` path answers 404 like any unknown path.
-It serves Google Meet recordings only: Discord `/record` has no API.
 Next to `/api/v1` the engine serves only `/healthz`; it has no web pages.
 
 ## Authentication
@@ -15,7 +14,7 @@ Every request except `GET /source` sends `Authorization: Bearer <key>`.
 A name is 1 to 32 of `a-z`, `0-9`, and `-`; a key is at least 32 of `A-Z a-z 0-9 _ -`, and each key may appear only once.
 To rotate a key without downtime, list the same name twice with the old and the new key, move the caller to the new key, then remove the old one.
 The name is the client, and the client is the tenant boundary: a client sees and stops only the recordings it started.
-A recording of another client, a Discord recording, or a recording that an older build started on its `/meet` page or from a calendar invitation answers 404 `not_found`, never 403.
+A recording of another client, a Discord recording started with `/record`, or a recording that an older build started on its `/meet` page or from a calendar invitation answers 404 `not_found`, never 403.
 A missing or unknown key answers 401 `unauthorized` with a `WWW-Authenticate: Bearer realm="everymeet"` header.
 After 30 requests without a valid key from one IP address in a minute, the next ones answer 429 `rate_limited` with `Retry-After: 60`.
 
@@ -40,10 +39,15 @@ Programs act on `code`; `message` is for people and may change.
 | --- | --- | --- |
 | `invalid_request` | 400 | The body or a query parameter does not match this document; the message names the fields. |
 | `invalid_meet_url` | 400 | `meetUrl` is not a Google Meet link. |
+| `platform_unavailable` | 400 | This engine does not record that platform (no `MEET_RECORDER_URL`, or no `DISCORD_TOKEN`). |
+| `not_voice_channel` | 400 | `channelId` is not a voice channel. |
+| `missing_permissions` | 400 | The bot may not view or connect to the voice channel. |
 | `webhook_url_not_allowed` | 400 | `webhookUrl` is not https (http only on localhost) or not on an allowed origin. |
 | `unauthorized` | 401 | The API key is missing or unknown. |
 | `not_found` | 404 | No such recording for this API key, or no such endpoint. |
-| `already_recording` | 409 | This Meet call is already being recorded; `error.recordingId` is set only for the client that runs it. |
+| `guild_not_found` | 404 | The bot is not in the Discord server `guildId`; invite it first. |
+| `channel_not_found` | 404 | The Discord server has no channel `channelId` that the bot can see. |
+| `already_recording` | 409 | This Meet call or Discord server is already being recorded; `error.recordingId` is set only for the client that runs it. |
 | `in_progress` | 409 | A start with the same `Idempotency-Key` is still running; ask again in a moment. |
 | `not_recording` | 409 | Stop was asked for a recording that has already ended. |
 | `not_ready` | 409 | The artifacts were asked before the minutes are ready. |
@@ -55,10 +59,10 @@ Programs act on `code`; `message` is for people and may change.
 | `internal_error` | 500 | Something went wrong in the engine; try again. |
 | `busy` | 503 | The engine already runs its maximum of Google Meet recordings (`MAX_CONCURRENT_RECORDINGS`), or the recorder host has no free slot; `Retry-After: 60`. |
 | `storage_unavailable` | 503 | The storage could not be written, so no recording was started; try again. |
-| `recorder_unavailable` | 503 | The recorder could not be started or reached; try again. |
+| `recorder_unavailable` | 503 | The recorder could not be started or reached, or the Discord bot could not join or is not connected yet; `Retry-After: 60`; try again. |
 
-The 409 `already_recording` tells any client that the Meet code is being recorded by someone.
-This is inherent in the rule of one recording per Meet code; only the client that runs the recording learns its id.
+The 409 `already_recording` tells any client that the Meet code or Discord server is being recorded by someone.
+This is inherent in the rule of one recording per Meet code and per Discord server; only the client that runs the recording learns its id.
 
 ## The Recording object
 
@@ -93,8 +97,9 @@ Fields without a value are left out.
 A recording can go to `failed` from any state, for example when the bot was never let in.
 
 `endCode` is one of `stopped`, `alone`, `removed`, `meeting_ended`, `max_duration`, `not_admitted`, `denied`, `auth_expired`, `join_failed`, `container_lost`, `crashed` (the recorder's end reasons in `src/meet/protocol.ts`), or `recorder_lost` when the engine lost track of the recorder.
+A Discord recording ends with `stopped`, `alone` (the voice channel was empty for `EMPTY_CHANNEL_TIMEOUT_MIN`), `removed` (the bot was disconnected), `max_duration`, `not_continued` (nobody answered the continue prompt in time), `shutdown` (the engine stopped), or `recorder_lost` (the engine restarted mid-meeting).
 `stopped` covers a stop over the API.
-`endReason` is free Thai text for people.
+`endReason` is free text for people: Thai for Google Meet, English for Discord.
 
 A Recording never includes the transcript, the full summary, or links to the audio.
 Recordings of older builds also stored a PIN hash and email addresses; no answer and no webhook returns them.
@@ -135,19 +140,22 @@ The spend of the earlier, unfinished attempt is dropped, so model cost can be un
 
 ## POST /recordings
 
-Starts a recording: the bot joins the Meet call and records it until it ends or is stopped.
+Starts a recording: the bot joins the Meet call or the Discord voice channel and records it until it ends or is stopped.
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `meetUrl` | yes | The Google Meet link, for example `https://meet.google.com/abc-defg-hij`. |
-| `title` | no | 1 to 200 characters; default `Google Meet <code>`. |
+| `platform` | no | `meet` (default) or `discord`. |
+| `meetUrl` | for `meet` | The Google Meet link, for example `https://meet.google.com/abc-defg-hij`. |
+| `guildId` | for `discord` | The Discord server id (17 to 20 digits); the bot must already be in that server. |
+| `channelId` | for `discord` | The voice channel id (17 to 20 digits); the bot needs View Channel and Connect there. |
+| `title` | no | 1 to 200 characters; default `Google Meet <code>`, or the voice channel name. |
 | `ownerId` | yes | Who the recording belongs to in the calling program: 1 to 128 of `A-Z a-z 0-9 . _ -`, starting with a letter or digit. |
 | `metadata` | no | Up to 20 string pairs, keys up to 40 and values up to 500 characters; returned unchanged in every Recording. Do not put personal data in it. |
 | `webhookUrl` | no | Where this recording's webhooks go. |
 | `language` | no | The language of the minutes and the transcription hint, as a BCP-47 tag; default `th`. One of `th`, `en`, `ja`, `ko`, `zh` (Simplified Chinese), `zh-Hant` (Traditional Chinese), `vi`, `id`, `ms`, `lo`, `km`, `my`, `hi`, `de`, `fr`, `es`, `pt`, `it`, `nl`, written exactly so. |
 | `summaryLevel` | no | `detailed` (default): the full summary has every section. `basic`: a shorter full summary with only the overview, the decisions, and the action items. The short summary and the full transcript are the same at both levels. |
 | `summaryInstructions` | no | Up to 2000 characters of wishes for the minutes, for example what to focus on. Control characters other than tab and line breaks are removed. They cannot change the engine's rules (use only what was said) or the output format. The engine never returns them in an answer or a webhook and never logs them. |
-| `consentMessage` | no | Up to 500 characters that the bot posts in the Meet chat instead of its default Thai/English recording notice. Line breaks and other control characters become spaces and spaces at both ends are removed before the 500-character limit is checked. Text with nothing visible left (only spaces or zero-width characters) answers 400 `invalid_request`. If the bot cannot post it, `recording.notice_failed` is sent as for the default notice. |
+| `consentMessage` | no | Up to 500 characters that the bot posts in the Meet chat instead of its default Thai/English recording notice. On Discord the fixed notice and the source link always stay, and this text is added as a third line. Line breaks and other control characters become spaces and spaces at both ends are removed before the 500-character limit is checked. Text with nothing visible left (only spaces or zero-width characters) answers 400 `invalid_request`. If the bot cannot post it, `recording.notice_failed` is sent as for the default notice. |
 | `maxDurationMin` | no | The recording ends after this many minutes: an integer from 1 to `MEET_MAX_DURATION_MIN` (default 240), which is also the default. |
 
 Without `webhookUrl` the webhooks go to `WEBHOOK_URL`.
@@ -187,8 +195,16 @@ Response `201 Created` with `Location: /api/v1/recordings/q3Vx8mZ0aB1cD2eF`:
 }
 ```
 
-The engine records one call per Meet code and at most `MAX_CONCURRENT_RECORDINGS` calls at once (default 2).
+The engine records one call per Meet code and at most `MAX_CONCURRENT_RECORDINGS` Meet calls at once (default 2).
 A second start for the same code answers 409 `already_recording`; a start over the limit answers 503 `busy`.
+
+A Discord start records one voice channel per Discord server: a second start in the same server answers 409 `already_recording`.
+`MAX_CONCURRENT_RECORDINGS` counts Google Meet recordings only; Discord recordings are limited by the one per server rule.
+When the bot joins, it posts a recording notice in the voice channel's own chat: a fixed Thai/English line, a line with `SOURCE_CODE_URL` (the source offer of the AGPL), and the start's `consentMessage`, if any, as a third line; it cannot ping anyone.
+If it cannot post the notice, `recording.notice_failed` is sent.
+After `CONTINUE_PROMPT_AFTER_MIN` (default 120) the bot asks in the same chat whether to go on; with no click within `CONTINUE_PROMPT_TIMEOUT_MIN` (default 5), or when the prompt cannot be posted, the recording ends with `not_continued`.
+`maxDurationMin` ends it in any case, whatever anyone clicked.
+The recording also ends when the voice channel has been empty for `EMPTY_CHANNEL_TIMEOUT_MIN`, or when the bot is disconnected; when it ends, the bot posts a short stop line in the chat.
 
 ### Idempotency-Key
 
@@ -342,7 +358,7 @@ Recordings started over the API report what happened by webhook to the URL resol
 | Type | When |
 | --- | --- |
 | `recording.started` | Audio capture began: the bot is in the call. Sent once; not sent when the bot never got in. |
-| `recording.notice_failed` | The bot could not post the recording notice in the Meet chat. The caller MUST tell the participants that the call is recorded. |
+| `recording.notice_failed` | The bot could not post the recording notice in the Meet chat or in the Discord voice channel's chat. The caller MUST tell the participants that the call is recorded. |
 | `recording.ended` | Audio capture ended and processing starts. |
 | `recording.failed` | Nothing was recorded, or processing failed; `data.error` says why. |
 | `minutes.ready` | The minutes are ready; `data.summaryShort` holds the short summary and `data.artifacts` lists the files. |
@@ -427,6 +443,7 @@ These breaking changes came with the removal of the engine's web pages and email
 - The error code `email_not_configured` is gone.
 - A start without a webhook URL (no `webhookUrl` and no `WEBHOOK_URL`) answers 400 `invalid_request`.
 - `GET /source` is new.
+- `POST /recordings` takes `platform`; `discord` starts a Discord recording. The Recording gains `platform`, `guildId`, and `channelId`, and `meetCode` is now left out for Discord.
 
 ## Using the API from another program
 

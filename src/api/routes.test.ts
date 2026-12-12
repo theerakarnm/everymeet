@@ -85,6 +85,8 @@ test("bad input is refused with a code: the body, the Meet link, and the webhook
   assert.deepEqual(await codeOf(await start({ extra: 1 })), [400, "invalid_request"]);
   assert.deepEqual(await codeOf(await start({ delivery: { mode: "webhook" } })), [400, "invalid_request"], "delivery was removed");
   assert.deepEqual(await codeOf(await start({ meetUrl: "https://zoom.us/j/1" })), [400, "invalid_meet_url"]);
+  const discord = { platform: "discord", guildId: "112233445566778899", channelId: "998877665544332211", meetUrl: undefined };
+  assert.deepEqual(await codeOf(await start(discord)), [400, "platform_unavailable"], "this engine runs no Discord bot");
   assert.deepEqual(await codeOf(await start({ webhookUrl: "https://evil.test/h" })), [400, "webhook_url_not_allowed"]);
   assert.deepEqual(await codeOf(await start({ webhookUrl: "http://other.example.com/h" })), [400, "webhook_url_not_allowed"]);
   const raw = await app.request("/api/v1/recordings", { method: "POST", headers: { authorization: SERVICE, "content-type": "application/json" }, body: "{not json" });

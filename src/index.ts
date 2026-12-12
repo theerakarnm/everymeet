@@ -1,7 +1,7 @@
 import { Client, Events, GatewayIntentBits } from "discord.js";
 import { startOutbox } from "./api/outbox.js";
 import { config } from "./config.js";
-import { activeSessions } from "./recorder/session.js";
+import { activeSessions, startDiscordRecording, type StartDiscord } from "./recorder/session.js";
 import { activeMeets, MeetSession, type StartMeet } from "./meet/session.js";
 import { processMeeting, recoverUnfinished } from "./pipeline/run.js";
 import { handleInteraction, handleVoiceStateUpdate } from "./interactions.js";
@@ -15,8 +15,13 @@ const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
 });
 
-/** The API starts Google Meet recordings through this. */
-const startMeet: StartMeet = (id, meet) => MeetSession.start(id, meet, (m) => void processMeeting(client, m));
+/** The API starts recordings through these; a platform that is not configured has none. */
+const startMeet: StartMeet | undefined = c.MEET_RECORDER_URL
+  ? (id, meet) => MeetSession.start(id, meet, (m) => void processMeeting(client, m))
+  : undefined;
+const startDiscord: StartDiscord | undefined = c.DISCORD_TOKEN
+  ? (id, start) => startDiscordRecording(client, id, start, (m) => void processMeeting(client, m))
+  : undefined;
 
 client.on(Events.InteractionCreate, (interaction) => handleInteraction(client, interaction));
 client.on(Events.VoiceStateUpdate, handleVoiceStateUpdate);
@@ -42,6 +47,6 @@ process.on("unhandledRejection", (err) => log.error("unhandled rejection", err))
 // Google Meet recordings run on Cloudflare and need no Discord login: re-attach them before anything can start a new one.
 await recoverUnfinished(client, "meet");
 startOutbox();
-startWebServer({ startMeet });
+startWebServer({ startMeet, startDiscord });
 if (c.DISCORD_TOKEN) await client.login(c.DISCORD_TOKEN);
 else log.info("Discord is off (DISCORD_TOKEN is not set)");

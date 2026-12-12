@@ -182,6 +182,19 @@ test("a finished meeting ends up in R2 and in #meeting-of-minutes with Thai minu
   assert.equal(existsSync(meetingDir(m.id)), false, "local working files are cleaned up");
 });
 
+test("a Discord recording started over the API reports minutes.ready by webhook and posts nothing in Discord", async () => {
+  const api = { client: "service", ownerId: "team-1", metadata: {}, webhookUrl: "https://service.example.com/hooks/everymeet" };
+  const m = recordedMeeting({ api, commandChannelId: undefined, startedBy: undefined });
+  openRouter();
+  const { client, posts } = discord(["meeting-of-minutes"]);
+  await processMeeting(client, m as any);
+  assert.equal(posts.length, 0);
+  const ready = pendingWebhooks().map((e) => JSON.parse(e.body)).find((b) => b.data.id === m.id && b.type === "minutes.ready")!;
+  assert.equal(ready.data.platform, "discord");
+  assert.equal(ready.data.summaryShort, SHORT);
+  assert.ok(ready.data.artifacts.some((a: { name: string }) => a.name === "tracks/alice.ogg"));
+});
+
 test("when the primary models fail, Gemini transcribes and GPT summarizes", async () => {
   const m = recordedMeeting();
   const calls = openRouter({ fail: ["microsoft/mai-transcribe-2", "anthropic/claude-sonnet-5.5"] });
