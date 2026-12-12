@@ -12,7 +12,7 @@ const { pendingWebhooks } = await import("./outbox.js");
 const { keys } = await import("../storage/keys.js");
 const { newSessionId } = await import("../util/pin.js");
 
-const app = createApp({ startMeet: (meet) => MeetSession.start(meet, () => {}) });
+const app = createApp({ startMeet: (id, meet) => MeetSession.start(id, meet, () => {}) });
 const SERVICE = `Bearer ${"k".repeat(40)}`;
 const MEET = { url: "https://meet.google.com/abc-defg-hij", code: "abc-defg-hij" };
 

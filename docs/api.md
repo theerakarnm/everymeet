@@ -44,10 +44,12 @@ Programs act on `code`; `message` is for people and may change.
 | `unauthorized` | 401 | The API key is missing or unknown. |
 | `not_found` | 404 | No such recording for this API key, or no such endpoint. |
 | `already_recording` | 409 | This Meet call is already being recorded; `error.recordingId` is set only for the client that runs it. |
+| `in_progress` | 409 | A start with the same `Idempotency-Key` is still running; ask again in a moment. |
 | `not_recording` | 409 | Stop was asked for a recording that has already ended. |
 | `not_ready` | 409 | The artifacts were asked before the minutes are ready. |
 | `recording_active` | 409 | Delete was asked for a recording that is still running or processing. |
 | `body_too_large` | 413 | The request body is larger than 16 KB. |
+| `idempotency_key_reused` | 422 | This `Idempotency-Key` was used with a different body in the last 24 hours. |
 | `window_too_large` | 422 | `GET /usage` found more than 5000 recordings of the owner in or near the window; ask for a shorter window. |
 | `rate_limited` | 429 | Too many requests; see `Retry-After`. |
 | `internal_error` | 500 | Something went wrong in the engine; try again. |
@@ -184,6 +186,22 @@ Response `201 Created` with `Location: /api/v1/recordings/q3Vx8mZ0aB1cD2eF`:
 
 The engine records one call per Meet code and at most `MAX_CONCURRENT_RECORDINGS` calls at once (default 2).
 A second start for the same code answers 409 `already_recording`; a start over the limit answers 503 `busy`.
+
+### Idempotency-Key
+
+Send an `Idempotency-Key` header with a start to retry it safely: 1 to 255 printable ASCII characters of your choice, for example a job id.
+Another key answers 400 `invalid_request`.
+Within 24 hours of the first start with a key, a start with the same key and the same body answers `200 OK` with the current Recording of the first start, an `Idempotent-Replayed: true` header, and its `Location`; no second bot is started.
+The body counts as the same when its fields and values are the same after defaults are filled in, in any key order.
+The same key with another body answers 422 `idempotency_key_reused`.
+While the first start is still running, the same request answers 409 `in_progress`; ask again.
+If the first start failed (any error answer), the key is free again and the next start with it starts a recording.
+If the engine stopped during the first start, the same request answers 409 `in_progress` for up to 5 minutes after the first start; after that it starts the recording, and the key then belongs to that start.
+If the recording of the first start was deleted, the key answers 404 `not_found` until the 24 hours are over.
+Keys belong to the client: two clients may use the same key.
+The engine stores only the SHA-256 of the key with the body's hash, the recording id, and the time, under `idempotency/<client>/` in the storage; a storage lifecycle rule may delete these after a day.
+A start whose key could not be stored answers 503 `storage_unavailable`.
+The in-progress answer and taking over the key of a start that never ran rely on the engine's own memory, so they hold for one engine process (the engine does not run as several instances).
 
 ## GET /recordings/{id}
 

@@ -164,6 +164,7 @@ meetings/<id>/transcript.txt
 meetings/<id>/transcript.json        transcript lines as data, for the API
 meetings/<id>/summary-full.md, summary-short.md
 usage-tombstones/<client>/<owner>/*.json  usage numbers of recordings deleted over the API
+idempotency/<client>/*.json          Idempotency-Key claims of API starts (a key hash, never the key; safe to expire after 1 day)
 ```
 
 ## Google Meet recording

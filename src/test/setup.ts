@@ -56,6 +56,11 @@ export function mockR2(opts: { failPuts?: (key: string) => boolean; failLists?: 
     namedExports: {
       putFile: async (key: string, path: string) => put(key, readFileSync(path)),
       putText: async (key: string, body: string) => put(key, Buffer.from(body, "utf8")),
+      putTextIfAbsent: async (key: string, body: string) => {
+        if (r2.has(key)) return false;
+        put(key, Buffer.from(body, "utf8"));
+        return true;
+      },
       getText: async (key: string) => r2Text(key),
       deleteObject: async (key: string) => {
         if (opts.failDeletes?.(key)) throw new Error("R2 unavailable");

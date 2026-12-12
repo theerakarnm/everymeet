@@ -12,7 +12,7 @@ const { createApp } = await import("../web/server.js");
 const { MeetSession, activeMeets } = await import("../meet/session.js");
 const { keys } = await import("../storage/keys.js");
 
-const app = createApp({ startMeet: (meet) => MeetSession.start(meet, () => {}) });
+const app = createApp({ startMeet: (id, meet) => MeetSession.start(id, meet, () => {}) });
 const SERVICE = `Bearer ${"k".repeat(40)}`;
 const api = async (path: string, body?: unknown) =>
   app.request(`/api/v1${path}`, {

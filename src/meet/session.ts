@@ -7,7 +7,6 @@ import { keys } from "../storage/keys.js";
 import { deleteObject, putText } from "../storage/r2.js";
 import { emptyProcessingUsage, type UsageCounters } from "../pipeline/usage.js";
 import { logger } from "../util/log.js";
-import { newSessionId } from "../util/pin.js";
 import { sleep } from "../util/time.js";
 import { MEET_PARTICIPANT_ID, type EndReason, type RecordingState, type RecordingStatus } from "./protocol.js";
 import { recorder } from "./recorder-client.js";
@@ -26,8 +25,8 @@ export const MEET_SPEAKER_NAME = "เสียงรวมจาก Google Meet"
 
 type OnFinished = (manifest: MeetManifest) => void;
 
-/** How the API starts a recording (src/index.ts binds the processing callback). */
-export type StartMeet = (meet: MeetStart) => Promise<MeetSession>;
+/** How the API starts a recording under an id it chose (src/index.ts binds the processing callback). */
+export type StartMeet = (id: string, meet: MeetStart) => Promise<MeetSession>;
 
 /** What a new recording starts with: every start now comes from an API client. */
 export type MeetStart = MeetInfo & { api: ApiOwner };
@@ -81,7 +80,7 @@ export class MeetSession {
   }
 
   /** Sends the bot into `meet`. Throws MeetRefused when a limit is reached. */
-  static async start(meet: MeetStart, onFinished: OnFinished): Promise<MeetSession> {
+  static async start(id: string, meet: MeetStart, onFinished: OnFinished): Promise<MeetSession> {
     const c = config();
     const now = Date.now();
     // Checked and reserved in one synchronous block, so two starts at the same moment cannot both pass.
@@ -89,7 +88,7 @@ export class MeetSession {
     checkLimits(meet.code);
     starting.add(meet.code);
     const manifest: MeetManifest = {
-      id: newSessionId(),
+      id,
       meet,
       requestedAt: now,
       startedAt: now,

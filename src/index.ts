@@ -16,7 +16,7 @@ const client = new Client({
 });
 
 /** The API starts Google Meet recordings through this. */
-const startMeet: StartMeet = (meet) => MeetSession.start(meet, (m) => void processMeeting(client, m));
+const startMeet: StartMeet = (id, meet) => MeetSession.start(id, meet, (m) => void processMeeting(client, m));
 
 client.on(Events.InteractionCreate, (interaction) => handleInteraction(client, interaction));
 client.on(Events.VoiceStateUpdate, handleVoiceStateUpdate);
