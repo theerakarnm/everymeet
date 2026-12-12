@@ -13,6 +13,8 @@ export interface UsageCounters extends ProcessingUsage {
   speechSeconds?: number;
   /** Wall time from the start request until the recorder reported the end. */
   recorderSeconds?: number;
+  /** Most people in the call at once besides the recorder bot, as the recorder reported it. */
+  participants?: number;
   storageBytes?: number;
 }
 
@@ -39,10 +41,11 @@ export const totalCostUsd = (usage: ProcessingUsage): number | null =>
     ? null
     : usage.transcription.costUsd + usage.summary.costUsd;
 
-/** A new processing run: model counters start at zero, the recorder's run time is kept. */
+/** A new processing run: model counters start at zero, what the recorder reported is kept. */
 export const restartProcessingUsage = (previous: UsageCounters | undefined, recordedSeconds: number): UsageCounters => ({
   ...emptyProcessingUsage(),
   recorderSeconds: previous?.recorderSeconds,
+  participants: previous?.participants,
   recordedSeconds,
 });
 

@@ -246,6 +246,7 @@ export class MeetSession {
     m.endCode = this.stopReason ? "stopped" : (end?.reason ?? "recorder_lost");
     const usage: UsageCounters = (m.usage ??= emptyProcessingUsage());
     if (m.requestedAt !== undefined) usage.recorderSeconds = Math.round((Date.now() - m.requestedAt) / 1000);
+    if (status?.participants !== undefined) usage.participants = status.participants;
 
     if (!status || status.captureStartedAt === undefined || segments.length === 0) {
       m.status = "failed";

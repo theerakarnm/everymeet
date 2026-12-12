@@ -57,6 +57,8 @@ export interface RecordingStatus {
   /** Segments stored in R2, sorted by index. */
   segments: SegmentInfo[];
   end?: RecordingEnd;
+  /** Most people in the call at once besides the recorder bot; absent until a count was read, and from older recorders. */
+  participants?: number;
 }
 
 /** Reports the container sends to its Durable Object. */
