@@ -1,6 +1,7 @@
 import type { Manifest } from "../storage/manifest.js";
 import { bangkokDateTime } from "../util/time.js";
 import { chat } from "./openrouter.js";
+import type { UsageMeter } from "./usage.js";
 
 /** The short summary must stay under 1500 characters. */
 export const SHORT_MAX = 1499;
@@ -24,7 +25,7 @@ function meetingContext(m: Manifest): string {
   )} ผู้เข้าร่วมที่พูด: ${names.join(", ") || "-"}`;
 }
 
-export async function fullSummary(m: Manifest, transcript: string): Promise<{ model: string; text: string }> {
+export async function fullSummary(m: Manifest, transcript: string, meter: UsageMeter): Promise<{ model: string; text: string }> {
   return chat(
     [
       { role: "system", content: SYSTEM },
@@ -52,10 +53,11 @@ ${transcript}
       },
     ],
     16_000,
+    meter,
   );
 }
 
-export async function shortSummary(m: Manifest, full: string): Promise<{ model: string; text: string }> {
+export async function shortSummary(m: Manifest, full: string, meter: UsageMeter): Promise<{ model: string; text: string }> {
   const ask = (limit: number) =>
     chat(
       [
@@ -77,6 +79,7 @@ ${full}
         },
       ],
       2_000,
+      meter,
     );
 
   let res = await ask(1200);

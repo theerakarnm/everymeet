@@ -1,8 +1,10 @@
 import { config } from "../config.js";
 import { MEET_PARTICIPANT_ID, type RecordingState } from "../meet/protocol.js";
 import type { MeetManifest } from "../storage/manifest.js";
+import type { UsageCounters } from "../pipeline/usage.js";
 import { logger } from "../util/log.js";
 import { enqueueWebhook } from "./outbox.js";
+import { usageTimes, usageView, type RecordingTimes, type RecordingUsage } from "./usage.js";
 
 const log = logger("webhooks");
 
@@ -29,6 +31,8 @@ export interface RecordingView {
   playbackUrl?: string;
   summaryShort?: string;
   error?: string;
+  /** Null on recordings from before usage was metered. */
+  usage: RecordingUsage | null;
 }
 
 const iso = (ms: number | undefined) => (ms === undefined ? undefined : new Date(ms).toISOString());
@@ -64,15 +68,24 @@ export function recordingView(m: MeetManifest, live?: { state: RecordingState; s
     playbackUrl: m.status === "done" ? `${config().PUBLIC_BASE_URL.replace(/\/$/, "")}/m/${m.id}` : undefined,
     summaryShort,
     error: m.status === "failed" ? m.error : undefined,
+    usage: usageView(m.usage),
   };
 }
+
+/** What each webhook tells about usage: the model spend only once it is final. */
+const WEBHOOK_USAGE: Record<WebhookType, (u: UsageCounters | undefined) => RecordingUsage | RecordingTimes | null> = {
+  "recording.notice_failed": () => null,
+  "recording.ended": usageTimes,
+  "recording.failed": usageView,
+  "minutes.ready": usageView,
+};
 
 /** Queues a webhook for an API recording that has a webhook URL; other recordings are ignored. Never throws. */
 export function emitWebhook(m: MeetManifest, type: WebhookType, summaryShort?: string): void {
   const url = m.meet.api?.webhookUrl;
   if (!url) return;
   try {
-    enqueueWebhook(url, type, recordingView(m, undefined, summaryShort));
+    enqueueWebhook(url, type, { ...recordingView(m, undefined, summaryShort), usage: WEBHOOK_USAGE[type](m.usage) });
   } catch (err) {
     log.error(`could not queue webhook ${type} for ${m.id}`, err);
   }

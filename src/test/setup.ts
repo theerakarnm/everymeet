@@ -45,10 +45,19 @@ Object.assign(process.env, {
 export const r2 = new Map<string, Buffer>();
 export const r2Text = (key: string) => r2.get(key)?.toString("utf8");
 
+/** One page of the in-memory bucket in key order; the cursor is the index of the next key. */
+function listPage(prefix: string, limit: number, cursor?: string) {
+  const all = [...r2.keys()].filter((k) => k.startsWith(prefix)).sort();
+  const from = cursor ? Number(cursor) : 0;
+  const next = from + limit;
+  const objects = all.slice(from, next).map((key) => ({ key, size: r2.get(key)!.length }));
+  return { objects, cursor: next < all.length ? String(next) : undefined };
+}
+
 /** Replaces the R2 client with an in-memory bucket. Call before importing code that uses it. */
-export function mockR2(opts: { failPuts?: () => boolean } = {}): void {
+export function mockR2(opts: { failPuts?: (key: string) => boolean; failLists?: () => boolean; failDeletes?: () => boolean } = {}): void {
   const put = (key: string, body: Buffer) => {
-    if (opts.failPuts?.()) throw new Error("R2 unavailable");
+    if (opts.failPuts?.(key)) throw new Error("R2 unavailable");
     r2.set(key, body);
   };
   mock.module(new URL("../storage/r2.js", import.meta.url).href, {
@@ -56,6 +65,10 @@ export function mockR2(opts: { failPuts?: () => boolean } = {}): void {
       putFile: async (key: string, path: string) => put(key, readFileSync(path)),
       putText: async (key: string, body: string) => put(key, Buffer.from(body, "utf8")),
       getText: async (key: string) => r2Text(key),
+      deleteObject: async (key: string) => {
+        if (opts.failDeletes?.()) throw new Error("R2 unavailable");
+        r2.delete(key);
+      },
       downloadTo: async (key: string, path: string) => {
         const body = r2.get(key);
         if (!body) throw new Error(`NoSuchKey ${key}`);
@@ -63,10 +76,12 @@ export function mockR2(opts: { failPuts?: () => boolean } = {}): void {
       },
       presign: async (key: string) => `https://r2.example.com/${key}?X-Amz-Signature=test`,
       listKeys: async (prefix: string, limit: number, cursor?: string) => {
-        const all = [...r2.keys()].filter((k) => k.startsWith(prefix)).sort();
-        const from = cursor ? Number(cursor) : 0;
-        const next = from + limit;
-        return { keys: all.slice(from, next), cursor: next < all.length ? String(next) : undefined };
+        const page = listPage(prefix, limit, cursor);
+        return { keys: page.objects.map((o) => o.key), cursor: page.cursor };
+      },
+      listObjects: async (prefix: string, limit: number, cursor?: string) => {
+        if (opts.failLists?.()) throw new Error("R2 unavailable");
+        return listPage(prefix, limit, cursor);
       },
     },
   });

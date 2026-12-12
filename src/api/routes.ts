@@ -4,10 +4,10 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";
 import { config } from "../config.js";
 import { parseMeetUrl } from "../meet/meet-url.js";
-import { activeMeets, MAX_MEET_RECORDINGS, MeetRefused, type MeetSession, type StartMeet } from "../meet/session.js";
+import { activeMeets, LONGEST_MEET_MS, MAX_MEET_RECORDINGS, MeetRefused, StorageUnavailable, type MeetSession, type StartMeet } from "../meet/session.js";
 import { keys } from "../storage/keys.js";
 import { loadLocal, loadRemote, saveLocal, saveRemote, type MeetManifest } from "../storage/manifest.js";
-import { getText, listKeys, putText } from "../storage/r2.js";
+import { getText, listKeys } from "../storage/r2.js";
 import { pLimit } from "../util/limit.js";
 import { logger } from "../util/log.js";
 import { generatePin, hashPin, SESSION_ID_RE } from "../util/pin.js";
@@ -15,12 +15,18 @@ import { clientIp } from "../web/client-ip.js";
 import { forgetManifest } from "../web/manifest-cache.js";
 import { RateLimit } from "../web/rate-limit.js";
 import { findClient } from "./clients.js";
-import { recordingView } from "./events.js";
+import { recordingView, type RecordingView } from "./events.js";
+import { sumUsage, type UsageWindow } from "./usage.js";
 import { resolveWebhookUrl } from "./webhook-url.js";
 
 const log = logger("api");
 const PAGE = 50;
 const OWNER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const OWNER_REQUIRED = "ownerId is required: 1-128 of A-Z a-z 0-9 . _ -, starting with a letter or digit.";
+const MAX_USAGE_WINDOW_MS = 366 * 24 * 3_600_000;
+/** Most recordings of one owner that one /usage request reads; each costs a storage read. */
+export const MAX_USAGE_SCAN = 5000;
+const instant = z.iso.datetime({ offset: true });
 
 export type ApiEnv = { Variables: { client: string } };
 
@@ -48,6 +54,31 @@ export async function findRecording(client: string, id: string): Promise<{ m: Me
   const m = live?.manifest ?? loadLocal(id) ?? (await loadRemote(id));
   if (!m?.meet || m.meet.api?.client !== client) return undefined;
   return { m, live };
+}
+
+class UsageScanTooLarge extends Error {}
+
+/**
+ * The caller's recordings of `ownerId` that could have ended in `w`. The owner index is newest first and holds
+ * each start request time, so the walk skips later starts and stops at starts too old to end in `w`.
+ */
+async function ownerRecordingsAround(client: string, ownerId: string, w: UsageWindow): Promise<RecordingView[]> {
+  const earliest = w.from - LONGEST_MEET_MS;
+  const ids: string[] = [];
+  let cursor: string | undefined;
+  let pastWindow = false;
+  do {
+    const page = await listKeys(keys.ownerPrefix(client, ownerId), 1000, cursor);
+    for (const { startedAt, id } of page.keys.map(keys.ownerIndexEntry)) {
+      if (startedAt < earliest) pastWindow = true;
+      else if (startedAt < w.to) ids.push(id);
+    }
+    if (ids.length > MAX_USAGE_SCAN) throw new UsageScanTooLarge();
+    cursor = page.cursor;
+  } while (cursor && !pastWindow);
+  const load = pLimit(8);
+  const found = await Promise.all(ids.map((id) => load(() => findRecording(client, id))));
+  return found.filter((r) => r !== undefined).map((r) => recordingView(r.m, r.live));
 }
 
 /** /api/v1: Bearer API keys, per-client rate limits, JSON in and out (docs/api.md). */
@@ -114,18 +145,17 @@ export function apiRoutes(deps: { startMeet: StartMeet }): Hono<ApiEnv> {
         const own = running?.manifest.meet.api?.client === client ? running.id : undefined;
         return c.json({ error: { code: "already_recording", message: "This Google Meet call is already being recorded.", ...(own ? { recordingId: own } : {}) } }, 409);
       }
+      if (err instanceof StorageUnavailable) {
+        log.error(`API client ${client} could not start a recording`, err);
+        c.header("Retry-After", "60");
+        return fail(c, 503, "storage_unavailable", "The storage is not reachable, so no recording was started; try again.");
+      }
       if (err instanceof MeetRefused) {
         c.header("Retry-After", "60");
         return fail(c, 503, "busy", `At most ${MAX_MEET_RECORDINGS} Google Meet recordings run at once.`);
       }
       log.error(`API client ${client} could not start a recording`, err);
       return fail(c, 503, "recorder_unavailable", "The recorder could not be started; try again.");
-    }
-    try {
-      await putText(keys.ownerIndex(client, b.ownerId, s.manifest.startedAt, s.id), "", "text/plain");
-    } catch (err) {
-      // Not fatal: the recording runs and is reachable by id; only the owner list misses it.
-      log.warn(`recording ${s.id} is not in the owner list of ${client}/${b.ownerId}`, err);
     }
     log.info(`API client ${client} started ${s.id} for owner ${b.ownerId}`);
     c.header("Location", `/api/v1/recordings/${s.id}`);
@@ -155,7 +185,7 @@ export function apiRoutes(deps: { startMeet: StartMeet }): Hono<ApiEnv> {
   app.get("/recordings", async (c) => {
     const client = c.get("client");
     const ownerId = c.req.query("ownerId") ?? "";
-    if (!OWNER_RE.test(ownerId)) return fail(c, 400, "invalid_request", "ownerId is required: 1-128 of A-Z a-z 0-9 . _ -, starting with a letter or digit.");
+    if (!OWNER_RE.test(ownerId)) return fail(c, 400, "invalid_request", OWNER_REQUIRED);
     const limit = Math.max(1, Math.min(Number(c.req.query("limit") ?? PAGE) || PAGE, PAGE));
     const page = await listKeys(keys.ownerPrefix(client, ownerId), limit, c.req.query("cursor"));
     const ids = page.keys.map((k) => k.slice(k.lastIndexOf("/") + 1).slice(14));
@@ -163,6 +193,30 @@ export function apiRoutes(deps: { startMeet: StartMeet }): Hono<ApiEnv> {
     const found = await Promise.all(ids.map((id) => load(() => findRecording(client, id))));
     const items = found.filter((r) => r !== undefined).map((r) => recordingView(r.m, r.live));
     return c.json({ items, ...(page.cursor ? { nextCursor: page.cursor } : {}) });
+  });
+
+  /** Usage totals of one owner's final recordings that ended in [from, to). */
+  app.get("/usage", async (c) => {
+    const client = c.get("client");
+    const ownerId = c.req.query("ownerId") ?? "";
+    if (!OWNER_RE.test(ownerId)) return fail(c, 400, "invalid_request", OWNER_REQUIRED);
+    const from = instant.safeParse(c.req.query("from"));
+    const to = instant.safeParse(c.req.query("to"));
+    if (!from.success || !to.success) {
+      return fail(c, 400, "invalid_request", "from and to are required ISO 8601 instants with a time zone, like 2026-12-01T00:00:00Z; write a + offset as %2B.");
+    }
+    const w = { from: Date.parse(from.data), to: Date.parse(to.data) };
+    if (w.from >= w.to || w.to - w.from > MAX_USAGE_WINDOW_MS) {
+      return fail(c, 400, "invalid_request", "from must be before to, and the window at most 366 days.");
+    }
+    let recordings: RecordingView[];
+    try {
+      recordings = await ownerRecordingsAround(client, ownerId, w);
+    } catch (err) {
+      if (!(err instanceof UsageScanTooLarge)) throw err;
+      return fail(c, 422, "window_too_large", `This owner has more than ${MAX_USAGE_SCAN} recordings in or near the window; ask for a shorter window.`);
+    }
+    return c.json({ ownerId, from: new Date(w.from).toISOString(), to: new Date(w.to).toISOString(), ...sumUsage(recordings, w) });
   });
 
   /** A new PIN for the playback page, returned once; only its hash is stored, and the previous PIN stops working. */
