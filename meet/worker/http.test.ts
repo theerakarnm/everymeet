@@ -58,8 +58,12 @@ test("the bot can start, read and stop a recording; bad ids, paths and links are
     api(request(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) }));
   assert.equal((await post("/recordings/abc", { ...JOB, meetUrl: "https://evil.example.com/x" })).status, 400);
   assert.equal((await post("/recordings/abc", { ...JOB, maxDurationMs: 7 * 60 * 60_000 })).status, 400, "Worker-side cost cap");
-  assert.equal((await post("/recordings/abc", JOB)).status, 202);
-  assert.deepEqual(calls.at(-1), ["start", "abc", JOB]);
+  assert.equal((await post("/recordings/abc", { ...JOB, consentMessage: "x".repeat(501) })).status, 400, "the notice is bounded");
+  assert.equal((await post("/recordings/abc", { ...JOB, consentMessage: 5 })).status, 400);
+  assert.equal(calls.length, 0, "nothing refused reached the recorder");
+  const withNotice = { ...JOB, consentMessage: "Recorded for minutes." };
+  assert.equal((await post("/recordings/abc", withNotice)).status, 202);
+  assert.deepEqual(calls.at(-1), ["start", "abc", withNotice], "the notice goes to the runner unchanged");
   assert.equal((await post("/recordings/abc", JOB)).status, 409);
   const status = await api(request("/recordings/abc"));
   assert.equal(status.status, 200);

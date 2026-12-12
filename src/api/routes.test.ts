@@ -95,7 +95,7 @@ test("bad input is refused with a code: the body, the Meet link, and the webhook
   assert.equal(activeMeets.get("abc-defg-hij")!.manifest.meet.api!.webhookUrl, "https://other.example.com/h");
 });
 
-test("per-recording language, summary level, summary instructions and duration limit are checked at the start, stored, and the limit reaches the recorder", async () => {
+test("per-recording language, summary level, summary instructions, consent message and duration limit are checked at the start, stored, and the limit reaches the recorder", async () => {
   const codeOf = async (res: Response) => [res.status, (await res.json()).error.code];
   for (const bad of [
     { language: "xx" },
@@ -107,11 +107,22 @@ test("per-recording language, summary level, summary instructions and duration l
     { summaryInstructions: "a".repeat(2001) },
     { summaryInstructions: "\u0007 " },
     { summaryLevel: "short" },
+    { consentMessage: "x".repeat(501) },
+    { consentMessage: "" },
+    { consentMessage: "\n\t " },
+    { consentMessage: "\u3000\u00A0 " },
+    { consentMessage: "\u200B\u2060\uFEFF" },
   ]) {
     assert.deepEqual(await codeOf(await start(bad)), [400, "invalid_request"], JSON.stringify(bad));
   }
   assert.equal(activeMeets.size, 0, "nothing was started");
-  const res = await start({ language: "en", summaryLevel: "basic", maxDurationMin: 30, summaryInstructions: "Focus on\u0000 budget items.\nList owners." });
+  const res = await start({
+    language: "en",
+    summaryLevel: "basic",
+    maxDurationMin: 30,
+    summaryInstructions: "Focus on\u0000 budget items.\nList owners.",
+    consentMessage: " Recorded\nfor the minutes. ",
+  });
   assert.equal(res.status, 201);
   const body = await res.json();
   assert.equal(JSON.stringify(body).includes("budget"), false, "the instructions are never in an answer");
@@ -119,10 +130,14 @@ test("per-recording language, summary level, summary instructions and duration l
     language: "en",
     summaryLevel: "basic",
     summaryInstructions: "Focus on budget items.\nList owners.",
+    consentMessage: "Recorded for the minutes.",
     maxDurationMin: 30,
   });
-  assert.equal(worker.recordings.get(body.id)!.job.maxDurationMs, 30 * 60_000);
-  assert.equal((await start({ meetUrl: "https://meet.google.com/pqr-stuv-wxy", maxDurationMin: 240, summaryInstructions: "b".repeat(2000) })).status, 201, "the bounds themselves are allowed");
+  const { job } = worker.recordings.get(body.id)!;
+  assert.equal(job.maxDurationMs, 30 * 60_000);
+  assert.equal(job.consentMessage, "Recorded for the minutes.", "the Meet chat notice is the start's own, on one line");
+  const bounds = { meetUrl: "https://meet.google.com/pqr-stuv-wxy", maxDurationMin: 240, summaryInstructions: "b".repeat(2000), consentMessage: ` ${"c".repeat(500)} ` };
+  assert.equal((await start(bounds)).status, 201, "the bounds themselves are allowed");
 });
 
 test("the global limits answer 409 and 503", async () => {

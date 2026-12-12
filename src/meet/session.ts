@@ -111,6 +111,7 @@ export class MeetSession {
     } finally {
       starting.delete(meet.code);
     }
+    const { consentMessage } = optionsOf(meet.api);
     try {
       // Saved before the recorder starts, so recoverUnfinished() re-attaches if this process dies right after.
       saveLocal(manifest);
@@ -122,6 +123,7 @@ export class MeetSession {
         admitTimeoutMs: MEET_ADMIT_TIMEOUT_MS,
         aloneTimeoutMs: c.EMPTY_CHANNEL_TIMEOUT_MIN * 60_000,
         maxDurationMs: s.maxDurationMin * 60_000,
+        ...(consentMessage === undefined ? {} : { consentMessage }),
       });
     } catch (err) {
       // The request may have reached the Worker even though it failed here (a timeout): make sure no bot joins.

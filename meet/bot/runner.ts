@@ -7,7 +7,8 @@ import type { EndReason, RecordingEnd, RecordingJob } from "../../src/meet/proto
 import { callbackTarget, fetchJob, sendEvent, uploadDebug } from "./callback.js";
 import { startCapture } from "./capture.js";
 import { sleep } from "./human.js";
-import { CONSENT_MESSAGE, MeetPage } from "./meet-page.js";
+import { consentNotice } from "./consent.js";
+import { MeetPage } from "./meet-page.js";
 import { nextEnd, type CallObservation, type RuleState } from "./rules.js";
 
 const GUEST_NAME = "Meeting Minutes Bot";
@@ -37,7 +38,7 @@ async function attend(page: MeetPage, job: RecordingJob): Promise<RecordingEnd> 
   if (admission !== "admitted") return { reason: admission, leftCleanly: true };
 
   // The notice goes up before the first sample is recorded (consent / PDPA).
-  const consentPosted = await page.postChat(CONSENT_MESSAGE);
+  const consentPosted = await page.postChat(consentNotice(job));
   const capture = startCapture(SEGMENT_DIR, job);
   stopRequested ||= (await sendEvent({ type: "recording", captureStartedAt: capture.startedAt, consentPosted })).stop;
 

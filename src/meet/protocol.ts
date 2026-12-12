@@ -35,7 +35,11 @@ export interface RecordingJob {
   admitTimeoutMs: number;
   aloneTimeoutMs: number;
   maxDurationMs: number;
+  /** Posted in the Meet chat instead of the default Thai/English notice; one line of at most CONSENT_MESSAGE_MAX characters. */
+  consentMessage?: string;
 }
+
+export const CONSENT_MESSAGE_MAX = 500;
 
 export interface SegmentInfo {
   index: number;

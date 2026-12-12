@@ -1,4 +1,5 @@
 import {
+  CONSENT_MESSAGE_MAX,
   MEET_PARTICIPANT_ID,
   type EventReply,
   type RecordingJob,
@@ -71,6 +72,9 @@ export async function handleApi(
     }
     if (!(job.maxDurationMs > 0 && job.maxDurationMs <= MAX_RECORDING_MS && job.admitTimeoutMs > 0 && job.admitTimeoutMs <= MAX_ADMIT_MS)) {
       return text("maxDurationMs must be at most 6 h and admitTimeoutMs at most 15 min", 400);
+    }
+    if (job.consentMessage !== undefined && !(typeof job.consentMessage === "string" && job.consentMessage.length <= CONSENT_MESSAGE_MAX)) {
+      return text(`consentMessage must be text of at most ${CONSENT_MESSAGE_MAX} characters`, 400);
     }
     return START_REPLY[await r.start(id, job)]();
   }

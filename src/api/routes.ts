@@ -60,11 +60,14 @@ export async function findRecording(client: string, id: string): Promise<{ m: Me
 }
 
 /** The options a start request asked for, with the engine's duration limit filled in. */
-function recordingOptions(b: Pick<z.infer<typeof startBody>, "language" | "summaryLevel" | "summaryInstructions" | "maxDurationMin">): RecordingOptions {
+type OptionFields = "language" | "summaryLevel" | "summaryInstructions" | "consentMessage" | "maxDurationMin";
+
+function recordingOptions(b: Pick<z.infer<typeof startBody>, OptionFields>): RecordingOptions {
   return {
     language: b.language,
     summaryLevel: b.summaryLevel,
     ...(b.summaryInstructions === undefined ? {} : { summaryInstructions: b.summaryInstructions }),
+    ...(b.consentMessage === undefined ? {} : { consentMessage: b.consentMessage }),
     maxDurationMin: b.maxDurationMin ?? config().MEET_MAX_DURATION_MIN,
   };
 }
