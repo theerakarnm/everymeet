@@ -1,11 +1,15 @@
 import { readFileSync, rmSync } from "node:fs";
 import { emitWebhook } from "../api/events.js";
-import { config, MEET_ADMIT_TIMEOUT_MS, SAMPLE_RATE, SEGMENT_SAMPLES } from "../config.js";
+import { config, MEET_ADMIT_TIMEOUT_MS, MEET_MAX_DURATION_LIMIT_MIN, SAMPLE_RATE, SEGMENT_SAMPLES } from "../config.js";
 import { consentMissingMail, describeMeetEnd, notRecordedMail, type Mail } from "../email/messages.js";
 import { sendEmail } from "../email/send.js";
 import { emailStarter, meetingDir, saveEverywhere, saveLocal, type MeetInfo, type MeetManifest } from "../storage/manifest.js";
+import { keys } from "../storage/keys.js";
+import { deleteObject, putText } from "../storage/r2.js";
+import { emptyProcessingUsage, type UsageCounters } from "../pipeline/usage.js";
 import { logger } from "../util/log.js";
 import { newSessionId } from "../util/pin.js";
+import { sleep } from "../util/time.js";
 import { MEET_PARTICIPANT_ID, type RecordingState, type RecordingStatus } from "./protocol.js";
 import { recorder } from "./recorder-client.js";
 
@@ -17,6 +21,8 @@ const TICK_MS = 5_000;
  * own hard deadline (admit timeout + max duration + 10 min), when the recorder must have ended.
  */
 export const GIVE_UP_GRACE_MS = 60 * 60_000;
+/** The latest a Google Meet recording can end after its start request, whatever MEET_MAX_DURATION_MIN was then. */
+export const LONGEST_MEET_MS = MEET_ADMIT_TIMEOUT_MS + MEET_MAX_DURATION_LIMIT_MIN * 60_000 + GIVE_UP_GRACE_MS + TICK_MS;
 export const MEET_SPEAKER_NAME = "เสียงรวมจาก Google Meet";
 
 type OnFinished = (manifest: MeetManifest) => void;
@@ -30,6 +36,9 @@ export const MAX_MEET_RECORDINGS = 2;
 /** Google Meet recordings in progress, by Meet code: one per call, at most MAX_MEET_RECORDINGS at once. */
 export const activeMeets = new Map<string, MeetSession>();
 
+/** Meet codes whose start is still writing its owner list entry; a second start for the code is refused as busy. */
+const starting = new Set<string>();
+
 /** Why a start was refused before anything reached the recorder. */
 export type RefusalReason = "already_recording" | "busy";
 
@@ -37,6 +46,13 @@ const REFUSALS: Record<RefusalReason, string> = {
   already_recording: "this Google Meet call is already being recorded",
   busy: `at most ${MAX_MEET_RECORDINGS} Google Meet recordings run at once`,
 };
+
+/** The owner index of an API recording could not be written; nothing was sent to the recorder. */
+export class StorageUnavailable extends Error {}
+
+const OWNER_INDEX_TRIES = 3;
+/** Wait after the first and the second failed owner list write. */
+const OWNER_INDEX_BACKOFF_MS = [250, 1_000];
 
 /** A start that the limits refuse; nothing was sent to the recorder. */
 export class MeetRefused extends Error {
@@ -69,19 +85,33 @@ export class MeetSession {
   static async start(meet: MeetInfo, onFinished: OnFinished): Promise<MeetSession> {
     const c = config();
     const now = Date.now();
-    // Checked and registered in one synchronous block, so two starts at the same moment cannot both pass.
-    if (activeMeets.has(meet.code)) throw new MeetRefused("already_recording");
-    if (activeMeets.size >= MAX_MEET_RECORDINGS) throw new MeetRefused("busy");
+    // Checked and reserved in one synchronous block, so two starts at the same moment cannot both pass.
+    if (starting.has(meet.code)) throw new MeetRefused("busy");
+    checkLimits(meet.code);
+    starting.add(meet.code);
     const manifest: MeetManifest = {
       id: newSessionId(),
       meet: { ...meet, recipients: [...new Set([meet.startedBy, ...meet.recipients].filter((e): e is string => !!e))] },
+      requestedAt: now,
       startedAt: now,
       heartbeatAt: now,
       status: "recording",
       participants: {},
     };
     const s = new MeetSession(manifest, onFinished);
-    activeMeets.set(meet.code, s);
+    let indexKey: string | undefined;
+    try {
+      // Listed before the recorder starts: a recording that the owner list misses would never show up in /usage.
+      if (meet.api) indexKey = await writeOwnerIndex(meet.api.client, meet.api.ownerId, manifest);
+      // Checked again and registered in one synchronous block: other recordings may have started during the write.
+      checkLimits(meet.code);
+      activeMeets.set(meet.code, s);
+    } catch (err) {
+      if (indexKey) await forgetOwnerIndex(indexKey);
+      throw err;
+    } finally {
+      starting.delete(meet.code);
+    }
     try {
       // Saved before the recorder starts, so recoverUnfinished() re-attaches if this process dies right after.
       saveLocal(manifest);
@@ -99,6 +129,7 @@ export class MeetSession {
       recorder.stop(manifest.id).catch(() => {});
       activeMeets.delete(meet.code);
       rmSync(meetingDir(manifest.id), { recursive: true, force: true });
+      if (indexKey) await forgetOwnerIndex(indexKey);
       throw err;
     }
     await s.save();
@@ -213,6 +244,8 @@ export class MeetSession {
     const segments = status?.segments ?? [];
     m.endReason = this.stopReason ?? describeMeetEnd(end?.reason);
     m.endCode = this.stopReason ? "stopped" : (end?.reason ?? "recorder_lost");
+    const usage: UsageCounters = (m.usage ??= emptyProcessingUsage());
+    if (m.requestedAt !== undefined) usage.recorderSeconds = Math.round((Date.now() - m.requestedAt) / 1000);
 
     if (!status || status.captureStartedAt === undefined || segments.length === 0) {
       m.status = "failed";
@@ -229,6 +262,7 @@ export class MeetSession {
     m.startedAt = status.captureStartedAt;
     m.endedAt = m.startedAt + Math.round((lastSample * 1000) / SAMPLE_RATE);
     m.heartbeatAt = m.endedAt;
+    usage.recordedSeconds = lastSample / SAMPLE_RATE;
     if (end?.reason === "container_lost" || end?.reason === "crashed") m.recovered = true;
     const p = (m.participants[MEET_PARTICIPANT_ID] ??= {
       displayName: MEET_SPEAKER_NAME,
@@ -263,6 +297,36 @@ export class MeetSession {
     } catch (err) {
       log.error(`could not email ${to} about Google Meet recording ${this.id}`, err);
     }
+  }
+}
+
+/** Throws MeetRefused when `code` is being recorded or every recorder slot is taken; starts still writing their owner list entry hold no slot. */
+function checkLimits(code: string): void {
+  if (activeMeets.has(code)) throw new MeetRefused("already_recording");
+  if (activeMeets.size >= MAX_MEET_RECORDINGS) throw new MeetRefused("busy");
+}
+
+/** Retried with a short backoff because a start that cannot be listed is refused; returns the key written. */
+async function writeOwnerIndex(client: string, ownerId: string, m: MeetManifest): Promise<string> {
+  const key = keys.ownerIndex(client, ownerId, m.startedAt, m.id);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await putText(key, "", "text/plain");
+      return key;
+    } catch (err) {
+      if (attempt === OWNER_INDEX_TRIES) throw new StorageUnavailable("the owner list could not be written", { cause: err });
+      log.warn(`owner list write for ${m.id} failed (attempt ${attempt}), retrying`, err);
+      await sleep(OWNER_INDEX_BACKOFF_MS[attempt - 1]!);
+    }
+  }
+}
+
+/** Best effort: the start's own error must reach the caller, and the list and /usage skip a leftover entry anyway. */
+async function forgetOwnerIndex(key: string): Promise<void> {
+  try {
+    await deleteObject(key);
+  } catch (err) {
+    log.warn(`could not delete the owner list entry ${key} of a start that failed`, err);
   }
 }
 

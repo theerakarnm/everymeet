@@ -187,6 +187,8 @@ test("short summary truncation stays under the limit", () => {
 test("transcription: falls back to the second model and maps segment times to the meeting", async () => {
   const { writeFileSync, mkdirSync } = await import("node:fs");
   const { transcribeMeeting } = await import("./pipeline/transcribe.js");
+  const { emptyProcessingUsage, meterInto } = await import("./pipeline/usage.js");
+  const usage = emptyProcessingUsage();
   const dir = join(dataDir, "stt");
   mkdirSync(dir, { recursive: true });
   const rawPath = join(dir, "a.raw");
@@ -218,7 +220,7 @@ test("transcription: falls back to the second model and maps segment times to th
     });
   }) as typeof fetch;
   try {
-    const r = await transcribeMeeting(m, { a: rawPath });
+    const r = await transcribeMeeting(m, { a: rawPath }, meterInto(usage));
     assert.equal(r.failedChunks, 0);
     assert.deepEqual(r.modelsUsed, ["google/gemini-3.5-transcribe"]);
     assert.deepEqual(
@@ -231,6 +233,7 @@ test("transcription: falls back to the second model and maps segment times to th
     );
     assert.match(r.text, /\[00:00:10\] Alice: สวัสดีครับ/);
     assert.match(r.text, /\[00:01:41\] Alice: ok deploy เลย/);
+    assert.deepEqual(usage.transcription, { calls: 1, audioSeconds: 10.6, costUsd: null }, "only the answer is counted, not the two refusals");
   } finally {
     globalThis.fetch = realFetch;
   }

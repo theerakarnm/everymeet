@@ -15,6 +15,9 @@ const blank = (v: unknown) => (v === "" ? undefined : v);
 /** Only the literal "true" or "false"; anything else is a mistake worth refusing at boot. */
 const strictBool = z.preprocess(blank, z.enum(["true", "false"]).default("false")).transform((v) => v === "true");
 
+/** The Worker refuses a Google Meet recording longer than 6 h, whatever MEET_MAX_DURATION_MIN says. */
+export const MEET_MAX_DURATION_LIMIT_MIN = 360;
+
 const schema = z.object({
   /** Discord /record. Off when unset; set both together. */
   DISCORD_TOKEN: z.preprocess(blank, z.string().min(1).optional()),
@@ -23,7 +26,7 @@ const schema = z.object({
   DISCORD_GUILD_ID: z.string().optional(),
 
   /** Any S3-compatible API: R2 (https://<account>.r2.cloudflarestorage.com), AWS S3, MinIO. */
-  STORAGE_ENDPOINT: z.preprocess(blank, z.url()),
+  STORAGE_ENDPOINT: z.preprocess(blank, z.url({ protocol: /^https?$/, hostname: /.+/ })),
   STORAGE_REGION: z.preprocess(blank, z.string().min(1).default("auto")),
   STORAGE_BUCKET: z.preprocess(blank, z.string().min(1)),
   STORAGE_ACCESS_KEY_ID: z.preprocess(blank, z.string().min(1)),
@@ -69,8 +72,8 @@ const schema = z.object({
   MEET_RECORDER_TOKEN: z.preprocess(blank, z.string().min(32).optional()),
   /** Playwright storageState of the bot's Google account (npm run meet:login in meet/). Unset = join as a guest. */
   MEET_AUTH_STATE_FILE: z.preprocess(blank, z.string().optional()),
-  /** A Google Meet recording ends after this many minutes; the Worker refuses more than 6 h. */
-  MEET_MAX_DURATION_MIN: z.coerce.number().positive().max(360).default(240),
+  /** A Google Meet recording ends after this many minutes. */
+  MEET_MAX_DURATION_MIN: z.coerce.number().positive().max(MEET_MAX_DURATION_LIMIT_MIN).default(240),
   /** Who may sign in on /meet and whose calendar events are recorded: addresses and whole domains as "@example.com", comma separated. */
   ALLOWED_EMAILS: z.preprocess(blank, z.string().optional()).transform(parseAllowlist),
   /** Login emails in 24 hours, all addresses together, so the Resend quota is left for the minutes. */
