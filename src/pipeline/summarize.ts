@@ -1,5 +1,5 @@
 import { LANGUAGE_NAMES, optionsOf, type RecordingOptions, type SummaryLevel } from "../api/options.js";
-import type { Manifest } from "../storage/manifest.js";
+import { apiOwnerOf, type Manifest } from "../storage/manifest.js";
 import { bangkokDateTime } from "../util/time.js";
 import { chat } from "./openrouter.js";
 import type { UsageMeter } from "./usage.js";
@@ -163,8 +163,7 @@ ${quoted(o.summaryInstructions)}
 </caller_preferences>`;
 }
 
-/** The recording's options; at the moment only Google Meet recordings are started over the API. */
-const optionsFor = (m: Manifest): RecordingOptions => optionsOf(m.meet?.api);
+const optionsFor = (m: Manifest): RecordingOptions => optionsOf(apiOwnerOf(m));
 
 /** What the minutes say when nobody spoke, in the recording's language. */
 export const noSpeechSummaries = (m: Manifest): { full: string; short: string } => promptsFor(optionsFor(m)).noSpeech;
