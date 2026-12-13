@@ -120,6 +120,8 @@ Finish those recordings before you upgrade.
 2. R2 → Manage API tokens → **Object Read & Write** for that bucket → fill `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`, and `STORAGE_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com`.
 3. Recommended: a lifecycle rule to delete `meetings/*/segments/` and `meetings/*/debug/` after 30 days (crash backups and Meet failure screenshots).
 
+An S3-compatible bucket other than R2 must support conditional PUT (`If-None-Match: *`) for the API's Idempotency-Key; providers without it are not supported for API starts.
+
 ### 3. Deploy on the VPS
 ```bash
 cp .env.example .env        # fill in values
