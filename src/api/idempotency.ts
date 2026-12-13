@@ -59,7 +59,27 @@ function parseClaim(body: string): Claim {
  * Claims `storageKey` for a start with `recordingId`, or says what the start that holds it did. The write is
  * conditional, so of two starts at once only one claims; an expired claim is removed and claimed again.
  */
-export async function claimIdempotencyKey(store: ClaimStorage, storageKey: string, hash: string, recordingId: string, now: number): Promise<ClaimOutcome> {
+export function claimIdempotencyKey(store: ClaimStorage, storageKey: string, hash: string, recordingId: string, now: number): Promise<ClaimOutcome> {
+  return withKeyLock(storageKey, () => claimLocked(store, storageKey, hash, recordingId, now));
+}
+
+const locks = new Map<string, Promise<unknown>>();
+
+/** Runs `task` after earlier tasks of the same key; covers one process only, several engine instances would need a storage-level guard (conditional delete is not reliably available on S3-compatible stores). */
+async function withKeyLock<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const previous = locks.get(key) ?? Promise.resolve();
+  const run = previous.then(task, task);
+  const tail = run.catch(() => undefined);
+  locks.set(key, tail);
+  try {
+    return await run;
+  } finally {
+    // Delete the entry only when nobody queued behind this task.
+    if (locks.get(key) === tail) locks.delete(key);
+  }
+}
+
+async function claimLocked(store: ClaimStorage, storageKey: string, hash: string, recordingId: string, now: number): Promise<ClaimOutcome> {
   const claim: Claim = { bodyHash: hash, recordingId, createdAt: now };
   // Two rounds: the second follows an expired claim that was removed, or a claim deleted between write and read.
   for (let round = 0; round < 2; round++) {
