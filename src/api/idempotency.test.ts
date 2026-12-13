@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { fakeMeetRecorder, flush, mockR2, r2 } from "../test/setup.js";
 
-mockR2();
+let failLists = false;
+mockR2({ failLists: () => failLists });
 const worker = fakeMeetRecorder();
 process.env.TRUST_PROXY = "true";
 const { createApp } = await import("../web/server.js");
@@ -38,6 +39,7 @@ afterEach(async () => {
   await stopAll();
   mock.timers.reset();
   worker.failStart = false;
+  failLists = false;
   for (const k of [...r2.keys()].filter((k) => k.startsWith("idempotency/"))) r2.delete(k);
 });
 
@@ -127,6 +129,18 @@ test("a key whose start never ran is taken over after 5 minutes: one retry start
   const replayed = await start({ key: KEY });
   assert.equal(replayed.status, 200);
   assert.equal((await replayed.json()).id, id);
+});
+
+test("a replay while the storage cannot be listed answers 503 storage_unavailable and starts nothing", async () => {
+  await claimThenStop();
+  const startsBefore = worker.recordings.size;
+  failLists = true;
+  const res = await start({ key: KEY });
+  assert.equal(res.status, 503);
+  assert.equal((await res.json()).error.code, "storage_unavailable");
+  assert.equal(res.headers.get("retry-after"), "60");
+  assert.equal(worker.recordings.size, startsBefore);
+  assert.equal(activeMeets.size, 0);
 });
 
 test("two identical starts at once start one recording; the second is told the first is in progress", async () => {

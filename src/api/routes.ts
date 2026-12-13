@@ -412,7 +412,14 @@ export function apiRoutes(deps: ApiDeps): Hono<ApiEnv> {
       return fail(c, 422, "idempotency_key_reused", "This Idempotency-Key was used with a different body in the last 24 hours.");
     }
     if (outcome.kind === "replay") {
-      const earlier: EarlierStart = claimedStarts.has(storageKey) ? { kind: "starting" } : await earlierStart(client, b.ownerId, outcome, Date.now());
+      let earlier: EarlierStart = { kind: "starting" };
+      if (!claimedStarts.has(storageKey)) {
+        try {
+          earlier = await earlierStart(client, b.ownerId, outcome, Date.now());
+        } catch (err) {
+          return storageUnavailable(err);
+        }
+      }
       if (earlier.kind !== "never_ran") return replay(c, earlier);
       // Checked again after the reads: of two retries of a start that never ran, only the first takes the key over.
       if (claimedStarts.has(storageKey)) return replay(c, { kind: "starting" });

@@ -72,6 +72,7 @@ export function mockR2(opts: { failPuts?: (key: string) => boolean; failLists?: 
       },
       presign: async (key: string, _name?: string, seconds = 600) => `https://r2.example.com/${key}?X-Amz-Expires=${seconds}&X-Amz-Signature=test`,
       listKeys: async (prefix: string, limit: number, cursor?: string) => {
+        if (opts.failLists?.()) throw new Error("R2 unavailable");
         const page = listPage(prefix, limit, cursor);
         return { keys: page.objects.map((o) => o.key), cursor: page.cursor };
       },
