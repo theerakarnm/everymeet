@@ -1,4 +1,4 @@
-import { MessageFlags, type Client, type Interaction, type VoiceState } from "discord.js";
+import { MessageFlags, type Interaction, type VoiceState } from "discord.js";
 import { activeSessions, CONTINUE_BUTTON_PREFIX } from "./recorder/session.js";
 import { logger } from "./util/log.js";
 
@@ -29,9 +29,24 @@ export async function handleInteraction(interaction: Interaction): Promise<void>
 }
 
 /** Removes the slash commands that older builds registered, globally and in each server, so Discord stops offering them. */
-export async function clearSlashCommands(client: Client<true>): Promise<void> {
-  await client.application.commands.set([]);
-  for (const guild of client.guilds.cache.values()) await guild.commands.set([]);
+export async function clearSlashCommands(client: CommandOwners): Promise<void> {
+  await clearOne("global", client.application.commands);
+  for (const guild of client.guilds.cache.values()) await clearOne(`guild ${guild.id} (${guild.name})`, guild.commands);
+}
+
+/** What clearSlashCommands reads from the Discord client. */
+export interface CommandOwners {
+  application: { commands: { set(commands: []): Promise<unknown> } };
+  guilds: { cache: { values(): Iterable<{ id: string; name: string; commands: { set(commands: []): Promise<unknown> } }> } };
+}
+
+/** One failure is logged, not thrown, so it cannot stop the other servers from being cleared. */
+async function clearOne(where: string, commands: { set(commands: []): Promise<unknown> }): Promise<void> {
+  try {
+    await commands.set([]);
+  } catch (err) {
+    log.warn(`could not remove the slash commands of ${where}`, err);
+  }
 }
 
 /** Any join/leave/move in the recorded channel re-checks the empty-channel rule. */
