@@ -225,6 +225,7 @@ So does a replay when the storage cannot be read to find the first start's recor
 A recording that was deleted before it had `endedAt` leaves no trace that tells it from a start that never ran.
 A replay of its key therefore cannot answer 404, and after 5 minutes it can start a new recording.
 The in-progress answer and taking over the key of a start that never ran rely on the engine's own memory, so they hold for one engine process (the engine does not run as several instances).
+The claim is a conditional write (`PutObject` with `If-None-Match: *`), so the storage must support it: Cloudflare R2 does, and bucket providers without it are not supported for API starts.
 
 ## GET /recordings/{id}
 

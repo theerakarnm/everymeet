@@ -50,7 +50,10 @@ export async function putText(key: string, body: string, contentType = "text/pla
   await s3().send(new PutObjectCommand({ Bucket: config().STORAGE_BUCKET, Key: key, Body: body, ContentType: contentType }));
 }
 
-/** Writes `key` only when no object has it (If-None-Match: *); false when one already did. */
+/**
+ * Writes `key` only when no object has it (If-None-Match: *); false when one already did.
+ * The storage must support conditional PUT (R2 does); without it two starts at once with the same Idempotency-Key could both claim it.
+ */
 export async function putTextIfAbsent(key: string, body: string, contentType: string): Promise<boolean> {
   try {
     await s3().send(new PutObjectCommand({ Bucket: config().STORAGE_BUCKET, Key: key, Body: body, ContentType: contentType, IfNoneMatch: "*" }));
