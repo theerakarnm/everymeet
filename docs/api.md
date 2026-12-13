@@ -59,7 +59,7 @@ Programs act on `code`; `message` is for people and may change.
 | `rate_limited` | 429 | Too many requests; see `Retry-After`. |
 | `internal_error` | 500 | Something went wrong in the engine; try again. |
 | `busy` | 503 | The engine already runs its maximum of Google Meet recordings (`MAX_CONCURRENT_RECORDINGS`), or the recorder host has no free slot; `Retry-After: 60`. |
-| `storage_unavailable` | 503 | The storage could not be written, so no recording was started; try again. |
+| `storage_unavailable` | 503 | The storage could not be reached, so no recording was started; try again. |
 | `recorder_unavailable` | 503 | The recorder could not be started or reached, or the Discord bot could not join or is not connected yet; `Retry-After: 60`; try again. |
 
 The 409 `already_recording` tells any client that the Meet code or Discord server is being recorded by someone.
@@ -221,6 +221,9 @@ If the recording of the first start was deleted, the key answers 404 `not_found`
 Keys belong to the client: two clients may use the same key.
 The engine stores only the SHA-256 of the key with the body's hash, the recording id, and the time, under `idempotency/<client>/` in the storage; a storage lifecycle rule may delete these after a day.
 A start whose key could not be stored answers 503 `storage_unavailable`.
+So does a replay when the storage cannot be read to find the first start's recording; the `Retry-After` header says 60 seconds, and nothing is started.
+A recording that was deleted before it had `endedAt` leaves no trace that tells it from a start that never ran.
+A replay of its key therefore cannot answer 404, and after 5 minutes it can start a new recording.
 The in-progress answer and taking over the key of a start that never ran rely on the engine's own memory, so they hold for one engine process (the engine does not run as several instances).
 
 ## GET /recordings/{id}
