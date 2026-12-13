@@ -9,6 +9,12 @@ test("without its own text only the Thai/English default is posted", () => {
   assert.ok(notices[0].text.includes(notices[0].probe));
 });
 
+test("own text nobody can see falls back to the default alone", () => {
+  const notices = consentNotices({ consentMessage: "  \u200b " });
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].text, CONSENT_MESSAGE);
+});
+
 test("the start's own text is posted after the default and never replaces it", () => {
   const notices = consentNotices({ consentMessage: "  บันทึกเสียงเพื่อทำรายงานการประชุม " });
   assert.equal(notices.length, 2);

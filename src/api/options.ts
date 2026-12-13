@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { config } from "../config.js";
-import { CONSENT_MESSAGE_MAX } from "../meet/protocol.js";
+import { CONSENT_MESSAGE_MAX, VISIBLE_TEXT } from "../meet/protocol.js";
 
 /** The languages minutes can be written in, as BCP-47 tags; the API accepts exactly these. */
 export const LANGUAGE_TAGS = [
@@ -40,9 +40,6 @@ export const SUMMARY_INSTRUCTIONS_MAX = 2000;
 /** Every control character, line breaks included: a chat notice is one line. */
 const ANY_CONTROL = /[\u0000-\u001F\u007F]+/g;
 
-/** A character that shows in a chat: not whitespace, not a control or format character such as a zero-width space. */
-const VISIBLE = /[^\s\p{Cc}\p{Cf}]/u;
-
 /** Control characters other than tab and line breaks. */
 const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 
@@ -59,7 +56,7 @@ export const optionFields = {
     .string()
     .transform((s) => s.replace(ANY_CONTROL, " ").trim())
     // A notice nobody can see is no notice: it would leave the Meet call without one.
-    .pipe(z.string().max(CONSENT_MESSAGE_MAX).regex(VISIBLE, "must hold visible text"))
+    .pipe(z.string().max(CONSENT_MESSAGE_MAX).regex(VISIBLE_TEXT, "must hold visible text"))
     .optional(),
   maxDurationMin: z
     .number()

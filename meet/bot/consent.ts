@@ -1,4 +1,4 @@
-import type { RecordingJob } from "../../src/meet/protocol.js";
+import { VISIBLE_TEXT, type RecordingJob } from "../../src/meet/protocol.js";
 
 /** Always posted first in the Meet chat right after the bot is let in (consent / PDPA); a start's own text never replaces it. */
 export const CONSENT_MESSAGE =
@@ -18,9 +18,10 @@ const PROBE_CODE_POINTS = 40;
 
 /** The default notice, then the start's own text as an extra line unless the default already shows its probe. */
 export function consentNotices(job: Pick<RecordingJob, "consentMessage">): ConsentNotice[] {
-  const custom = job.consentMessage?.trim();
+  // Text nobody can see (blanks, zero-width characters) is no extra line, so only the default is posted.
+  if (job.consentMessage === undefined || !VISIBLE_TEXT.test(job.consentMessage)) return [DEFAULT_NOTICE];
+  const custom = job.consentMessage.trim();
   // The default would satisfy this probe, so a second post adds nothing.
-  if (!custom) return [DEFAULT_NOTICE];
   // Array.from keeps surrogate pairs (emoji) whole.
   const probe = Array.from(custom).slice(0, PROBE_CODE_POINTS).join("");
   if (DEFAULT_NOTICE.text.includes(probe)) return [DEFAULT_NOTICE];

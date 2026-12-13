@@ -60,6 +60,8 @@ test("the bot can start, read and stop a recording; bad ids, paths and links are
   assert.equal((await post("/recordings/abc", { ...JOB, maxDurationMs: 7 * 60 * 60_000 })).status, 400, "Worker-side cost cap");
   assert.equal((await post("/recordings/abc", { ...JOB, consentMessage: "x".repeat(501) })).status, 400, "the notice is bounded");
   assert.equal((await post("/recordings/abc", { ...JOB, consentMessage: 5 })).status, 400);
+  assert.equal((await post("/recordings/abc", { ...JOB, consentMessage: " \n\u200b" })).status, 400, "nothing visible");
+  assert.equal((await post("/recordings/abc", { ...JOB, consentMessage: "a\u0000b" })).status, 400, "a notice is one line");
   assert.equal(calls.length, 0, "nothing refused reached the recorder");
   const withNotice = { ...JOB, consentMessage: "Recorded for minutes." };
   assert.equal((await post("/recordings/abc", withNotice)).status, 202);

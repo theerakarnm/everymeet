@@ -41,6 +41,14 @@ export interface RecordingJob {
 
 export const CONSENT_MESSAGE_MAX = 500;
 
+/** A character that shows in a chat: not whitespace, not a control or format character such as a zero-width space. */
+export const VISIBLE_TEXT = /[^\s\p{Cc}\p{Cf}]/u;
+
+/** A consent message the recorder accepts: one line of visible text; the API already turns line breaks into spaces. */
+export function isConsentMessage(s: unknown): s is string {
+  return typeof s === "string" && s.length <= CONSENT_MESSAGE_MAX && VISIBLE_TEXT.test(s) && !/[\u0000-\u001F\u007F]/.test(s);
+}
+
 export interface SegmentInfo {
   index: number;
   samples: number;
