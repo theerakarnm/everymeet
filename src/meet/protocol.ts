@@ -35,7 +35,7 @@ export interface RecordingJob {
   admitTimeoutMs: number;
   aloneTimeoutMs: number;
   maxDurationMs: number;
-  /** Posted in the Meet chat instead of the default Thai/English notice; one line of at most CONSENT_MESSAGE_MAX characters. */
+  /** Posted in the Meet chat as an extra line after the default Thai/English notice; one line of at most CONSENT_MESSAGE_MAX characters. */
   consentMessage?: string;
 }
 

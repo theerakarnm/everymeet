@@ -123,19 +123,23 @@ export class MeetPage {
     return { inCall: await this.stillInCall(), participants: await this.peopleCount() };
   }
 
-  /** Opens the chat, posts the notice, and closes the chat again. True when its probe shows in the chat. */
-  async postChat({ text, probe }: ConsentNotice): Promise<boolean> {
+  /** Opens the chat, posts each notice in order, and closes the chat again. True when every probe showed in the chat. */
+  async postChat(notices: ConsentNotice[]): Promise<boolean> {
     try {
       await this.wakeToolbar();
       const open = this.page.getByRole("button", { name: /chat with everyone/i }).first();
       await humanClick(this.page, open);
       const box = this.page.getByRole("textbox", { name: /send a message/i }).first();
       await box.waitFor({ timeout: 10_000 });
-      await humanClick(this.page, box);
-      await this.page.keyboard.insertText(text);
-      await pressKey("Return");
-      await sleep(1_500);
-      const posted = (await this.page.getByText(probe).count()) > 0;
+      let posted = true;
+      for (const { text, probe } of notices) {
+        await humanClick(this.page, box);
+        await this.page.keyboard.insertText(text);
+        await pressKey("Return");
+        await sleep(1_500);
+        // Checked right after each post so a failed notice is not hidden by a later one.
+        if ((await this.page.getByText(probe).count()) === 0) posted = false;
+      }
       await humanClick(this.page, open); // close the panel so the tiles stay countable
       return posted;
     } catch {

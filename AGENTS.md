@@ -96,7 +96,7 @@ cd meet && npm run build:bot && npm run build:service   # bundles for the runner
 - The container publishes the web port on `127.0.0.1` only; Nginx terminates HTTPS, and `TRUST_PROXY=true` is set only behind that trusted proxy.
 - Meeting ids are 12 random bytes (base64url); validate them against `SESSION_ID_RE` before use.
 - Never commit `.env`, never log tokens or secrets.
-- Consent / PDPA: a Discord recording is announced in the voice channel's chat with the fixed Thai/English notice and the source link (a start's `consentMessage` is only an extra line, sent without pings); if that post fails, `recording.notice_failed` goes out. Keep that behavior in any change.
+- Consent / PDPA: a Discord recording is announced in the voice channel's chat with the fixed Thai/English notice and the source link (a start's `consentMessage` is only an extra line, sent without pings); if that post fails, `recording.notice_failed` goes out. A Meet recording always gets the default notice in the Meet chat first, then the start's `consentMessage` as an extra line, never instead of it. Keep that behavior in any change.
 - Recommend an R2 lifecycle rule deleting `meetings/*/segments/` and `meetings/*/debug/` after ~30 days; segments are only crash backups, and Meet failure screenshots in `debug/` can show people.
 - The bot-account session file (`MEET_AUTH_STATE_FILE`) is a full Google login credential: never commit it, never log it, never write it to R2, Durable Object storage, or the manifest.
 - The docker recorder keeps the job (it holds that session) in memory only and hands it to the runner once over the callback; never put it in container env, args, state files, or logs, and keep runner containers unprivileged (no Privileged, no Binds, all capabilities dropped).

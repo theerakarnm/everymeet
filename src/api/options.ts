@@ -75,7 +75,7 @@ export interface RecordingOptions {
   summaryLevel: SummaryLevel;
   /** The caller's wishes for the minutes; never logged, never in an answer or a webhook. */
   summaryInstructions?: string;
-  /** Replaces the default recording notice in the Meet chat. */
+  /** Posted in the Meet chat after the default recording notice, never instead of it. */
   consentMessage?: string;
   /** The hard limit of this recording: the request's, else MEET_MAX_DURATION_MIN at the start. */
   maxDurationMin: number;
