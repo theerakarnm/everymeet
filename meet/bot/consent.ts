@@ -13,10 +13,16 @@ export interface ConsentNotice {
 /** The default is looked for by its English part, which Meet shows unchanged. */
 const DEFAULT_NOTICE: ConsentNotice = { text: CONSENT_MESSAGE, probe: "This call is being recorded" };
 
-/** The default notice, then the start's own text as an extra line unless the default already shows it. */
+/** Meet wraps and re-renders long chat lines, so a start's own text is probed by this many leading code points only. */
+const PROBE_CODE_POINTS = 40;
+
+/** The default notice, then the start's own text as an extra line unless the default already shows its probe. */
 export function consentNotices(job: Pick<RecordingJob, "consentMessage">): ConsentNotice[] {
   const custom = job.consentMessage?.trim();
   // The default would satisfy this probe, so a second post adds nothing.
-  if (!custom || DEFAULT_NOTICE.text.includes(custom)) return [DEFAULT_NOTICE];
-  return [DEFAULT_NOTICE, { text: custom, probe: custom }];
+  if (!custom) return [DEFAULT_NOTICE];
+  // Array.from keeps surrogate pairs (emoji) whole.
+  const probe = Array.from(custom).slice(0, PROBE_CODE_POINTS).join("");
+  if (DEFAULT_NOTICE.text.includes(probe)) return [DEFAULT_NOTICE];
+  return [DEFAULT_NOTICE, { text: custom, probe }];
 }
