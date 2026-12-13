@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { parseApiKeys } from "./api/clients.js";
 import { parseOrigins, webhookProtocolOk } from "./api/webhook-url.js";
-import { invalidAllowlistEntries, parseAllowlist } from "./util/email.js";
+import { logger } from "./util/log.js";
 
 const bool = z
   .string()
@@ -11,17 +11,24 @@ const bool = z
 /** Empty values in .env mean "not set". */
 const blank = (v: unknown) => (v === "" ? undefined : v);
 
-const schema = z.object({
-  /** Discord /record. Off when unset; set both together. */
-  DISCORD_TOKEN: z.preprocess(blank, z.string().min(1).optional()),
-  DISCORD_CLIENT_ID: z.preprocess(blank, z.string().min(1).optional()),
-  /** Optional: register commands to one guild instantly instead of globally. */
-  DISCORD_GUILD_ID: z.string().optional(),
+/** Only the literal "true" or "false"; anything else is a mistake worth refusing at boot. */
+const strictBool = z.preprocess(blank, z.enum(["true", "false"]).default("false")).transform((v) => v === "true");
 
-  R2_ACCOUNT_ID: z.string().min(1),
-  R2_ACCESS_KEY_ID: z.string().min(1),
-  R2_SECRET_ACCESS_KEY: z.string().min(1),
-  R2_BUCKET: z.string().min(1),
+/** The Worker refuses a Google Meet recording longer than 6 h, whatever MEET_MAX_DURATION_MIN says. */
+export const MEET_MAX_DURATION_LIMIT_MIN = 360;
+
+const schema = z.object({
+  /** The Discord bot that API starts with platform "discord" use. Off when unset; needs API_KEYS. A secret: never log it. */
+  DISCORD_TOKEN: z.preprocess(blank, z.string().min(1).optional()),
+
+  /** Any S3-compatible API: R2 (https://<account>.r2.cloudflarestorage.com), AWS S3, MinIO. */
+  STORAGE_ENDPOINT: z.preprocess(blank, z.url({ protocol: /^https?$/, hostname: /.+/ })),
+  STORAGE_REGION: z.preprocess(blank, z.string().min(1).default("auto")),
+  STORAGE_BUCKET: z.preprocess(blank, z.string().min(1)),
+  STORAGE_ACCESS_KEY_ID: z.preprocess(blank, z.string().min(1)),
+  STORAGE_SECRET_ACCESS_KEY: z.preprocess(blank, z.string().min(1)),
+  /** MinIO on a plain host name needs path-style URLs (host/bucket/key). */
+  STORAGE_FORCE_PATH_STYLE: strictBool,
 
   OPENROUTER_API_KEY: z.string().min(1),
   TRANSCRIBE_MODEL_PRIMARY: z.string().default("microsoft/mai-transcribe-2"),
@@ -30,19 +37,13 @@ const schema = z.object({
   SUMMARY_MODEL_FALLBACK: z.string().default("openai/gpt-6.1-sol-pro"),
   TRANSCRIBE_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(4),
 
-  /** Public HTTPS origin of the playback page, e.g. https://meet.example.com */
-  PUBLIC_BASE_URL: z.url(),
-  /** Where people who use this engine's pages get its source (AGPL section 13); point it at your fork if you change the code. */
+  /** Where users get this engine's source (AGPL section 13): GET /api/v1/source and the Discord recording notice; point it at your own source if you change the code. */
   SOURCE_CODE_URL: z.preprocess(blank, z.url().default("https://github.com/theerakarnm/everymeet")),
   WEB_PORT: z.coerce.number().int().default(8787),
-  /** Long random string used to sign playback cookies. */
-  SESSION_SECRET: z.string().min(32),
   /** Set true when running behind Nginx so the client IP is read from X-Forwarded-For. */
   TRUST_PROXY: bool,
 
   DATA_DIR: z.string().default("./data"),
-  MINUTES_CHANNEL_NAME: z.string().default("meeting-of-minutes"),
-  FALLBACK_CHANNEL_NAME: z.string().default("general"),
   /** Minutes of recording before the "continue?" prompt. */
   CONTINUE_PROMPT_AFTER_MIN: z.coerce.number().positive().default(120),
   /** Minutes to wait for a click before ending automatically. */
@@ -55,30 +56,24 @@ const schema = z.object({
     .optional()
     .transform((v) => v !== "false"),
 
-  /** Origin of the meet-recorder Worker (meet/). Google Meet recording is off when unset. */
+  /** Which recorder runs the Meet containers: the Worker in meet/ on Cloudflare, or the docker recorder (compose profile "meet"). */
+  RECORDER_BACKEND: z.preprocess(blank, z.enum(["cloudflare", "docker"]).default("cloudflare")),
+  /** Origin of the Meet recorder; RECORDER_BACKEND=docker defaults it. Google Meet recording is off when unset. */
   MEET_RECORDER_URL: z.preprocess(blank, z.url().optional()),
   /** Same value as the Worker secret RECORDER_TOKEN. */
   MEET_RECORDER_TOKEN: z.preprocess(blank, z.string().min(32).optional()),
   /** Playwright storageState of the bot's Google account (npm run meet:login in meet/). Unset = join as a guest. */
   MEET_AUTH_STATE_FILE: z.preprocess(blank, z.string().optional()),
-  /** A Google Meet recording ends after this many minutes; the Worker refuses more than 6 h. */
-  MEET_MAX_DURATION_MIN: z.coerce.number().positive().max(360).default(240),
-  /** Who may sign in on /meet and whose calendar events are recorded: addresses and whole domains as "@example.com", comma separated. */
-  ALLOWED_EMAILS: z.preprocess(blank, z.string().optional()).transform(parseAllowlist),
-  /** Login emails in 24 hours, all addresses together, so the Resend quota is left for the minutes. */
-  MEET_LOGIN_MAIL_DAILY_CAP: z.coerce.number().int().min(1).default(300),
-  /** The bot Google account people invite; it never gets the minutes. Needed for calendar starts. */
-  MEET_BOT_EMAIL: z.preprocess(blank, z.email().optional()).transform((v) => v?.toLowerCase()),
-  /** The bot account's "Secret address in iCal format". A secret: never log it. Calendar starts are off when unset. */
-  CALENDAR_ICAL_URL: z.preprocess(blank, z.url().optional()),
-  /** Resend API key with "Sending access" for the sender's domain. A secret: never log it. */
-  RESEND_API_KEY: z.preprocess(blank, z.string().startsWith("re_").optional()),
-  /** Sender on a domain verified in Resend, e.g. minutes@mail.example.com. */
-  EMAIL_FROM: z.preprocess(blank, z.email().optional()),
+  /** A recording ends after this many minutes; a start may ask for less (maxDurationMin), never more. */
+  MEET_MAX_DURATION_MIN: z.coerce.number().positive().max(MEET_MAX_DURATION_LIMIT_MIN).default(240),
+  /** Google Meet recordings at once; keep it equal to the recorder's own cap (max_instances in meet/wrangler.jsonc). */
+  MAX_CONCURRENT_RECORDINGS: z.preprocess(blank, z.coerce.number().int().min(1).default(2)),
   /** API clients as name:key pairs, comma separated; a name may appear twice to rotate its key. /api/v1 is off when unset. Secrets: never log them. */
   API_KEYS: z.preprocess(blank, z.string().optional()).transform(parseApiKeys),
   /** Requests per minute for each API client. */
   API_RATE_LIMIT_PER_MIN: z.coerce.number().int().min(1).default(120),
+  /** Seconds the audio links of GET /recordings/{id}/artifacts work; 604800 (7 days) is the most S3 signatures allow. */
+  ARTIFACT_URL_TTL_SEC: z.preprocess(blank, z.coerce.number().int().min(60).max(604_800).default(900)),
   /** Standard Webhooks signing secret: "whsec_" and base64 (echo "whsec_$(openssl rand -base64 32)"). A secret: never log it. */
   WEBHOOK_SECRET: z.preprocess(blank, z.string().regex(/^whsec_[A-Za-z0-9+/]{32,}={0,2}$/).optional()),
   /** Where webhooks of API recordings go unless a start request names another allowed URL. */
@@ -96,56 +91,94 @@ const schema = z.object({
   const need = (ok: unknown, path: string, message: string) => {
     if (!ok) ctx.addIssue({ code: "custom", path: [path], message });
   };
-  need(!c.DISCORD_TOKEN === !c.DISCORD_CLIENT_ID, "DISCORD_CLIENT_ID", "set DISCORD_TOKEN and DISCORD_CLIENT_ID together");
-  need(c.DISCORD_TOKEN || c.MEET_RECORDER_URL, "DISCORD_TOKEN", "nothing to run: set DISCORD_TOKEN (Discord /record) or MEET_RECORDER_URL (Google Meet)");
-  const meetPage = c.ALLOWED_EMAILS.emails.length + c.ALLOWED_EMAILS.domains.length > 0;
+  need(c.DISCORD_TOKEN || c.MEET_RECORDER_URL, "DISCORD_TOKEN", "nothing to run: set DISCORD_TOKEN (Discord) or MEET_RECORDER_URL (Google Meet)");
   const api = c.API_KEYS.keys.length > 0;
+  if (c.DISCORD_TOKEN) need(api, "API_KEYS", "DISCORD_TOKEN is set but API_KEYS is empty; Discord recordings start only over the API");
   need(!c.MEET_RECORDER_URL === !c.MEET_RECORDER_TOKEN, "MEET_RECORDER_TOKEN", "set MEET_RECORDER_URL and MEET_RECORDER_TOKEN together");
-  if (c.MEET_RECORDER_URL) {
-    need(meetPage || api, "ALLOWED_EMAILS", "Google Meet recording needs ALLOWED_EMAILS (the /meet page) or API_KEYS (the API)");
-    if (meetPage) {
-      // The /meet page sends login links, and its recordings report by email only.
-      need(c.RESEND_API_KEY, "RESEND_API_KEY", "the Google Meet page sends login links and minutes by email: set RESEND_API_KEY");
-      need(c.EMAIL_FROM, "EMAIL_FROM", "the Google Meet page sends login links and minutes by email: set EMAIL_FROM");
-    }
-  }
-  if (api) need(c.MEET_RECORDER_URL, "API_KEYS", "the API starts Google Meet recordings: set MEET_RECORDER_URL and MEET_RECORDER_TOKEN");
+  if (c.MEET_RECORDER_URL) need(api, "API_KEYS", "MEET_RECORDER_URL is set but API_KEYS is empty; set API_KEYS or unset MEET_RECORDER_URL");
+  if (api) need(c.MEET_RECORDER_URL || c.DISCORD_TOKEN, "API_KEYS", "the API starts recordings: set MEET_RECORDER_URL and MEET_RECORDER_TOKEN, or DISCORD_TOKEN");
   for (const i of c.API_KEYS.invalid) {
     need(false, "API_KEYS", `entry ${i} is not <name>:<key> (name: a-z, 0-9, -, up to 32; key: at least 32 of A-Z a-z 0-9 _ -, used once)`);
   }
   if (c.WEBHOOK_URL || c.WEBHOOK_ALLOWED_ORIGINS.origins.length > 0) need(c.WEBHOOK_SECRET, "WEBHOOK_SECRET", "webhooks are signed: set WEBHOOK_SECRET");
   for (const bad of c.WEBHOOK_ALLOWED_ORIGINS.invalid) need(false, "WEBHOOK_ALLOWED_ORIGINS", `"${bad}" is not a URL`);
-  if (c.CALENDAR_ICAL_URL) {
-    need(c.MEET_RECORDER_URL, "CALENDAR_ICAL_URL", "calendar starts need MEET_RECORDER_URL and MEET_RECORDER_TOKEN");
-    need(c.MEET_BOT_EMAIL, "MEET_BOT_EMAIL", "calendar starts need MEET_BOT_EMAIL");
-    need(meetPage, "ALLOWED_EMAILS", "calendar starts record only organizers on ALLOWED_EMAILS: set ALLOWED_EMAILS");
-  }
-  for (const bad of invalidAllowlistEntries(c.ALLOWED_EMAILS)) {
-    need(false, "ALLOWED_EMAILS", `"${bad}" is neither an email address nor an @domain`);
-  }
 });
 
-export type Config = z.infer<typeof schema>;
+export type Config = z.infer<typeof schema> & {
+  /** Deprecated or removed settings still set, named without their values; logged once at boot. */
+  readonly deprecationWarnings: readonly string[];
+};
+
+type StorageAlias = { readonly alias: string; readonly name: string; readonly toValue: (value: string) => string };
+
+/** The R2-only names of older builds, kept for one release so existing deploys still boot. */
+const r2Aliases: readonly StorageAlias[] = [
+  { alias: "R2_ACCOUNT_ID", name: "STORAGE_ENDPOINT", toValue: (account) => `https://${account}.r2.cloudflarestorage.com` },
+  { alias: "R2_ACCESS_KEY_ID", name: "STORAGE_ACCESS_KEY_ID", toValue: (v) => v },
+  { alias: "R2_SECRET_ACCESS_KEY", name: "STORAGE_SECRET_ACCESS_KEY", toValue: (v) => v },
+  { alias: "R2_BUCKET", name: "STORAGE_BUCKET", toValue: (v) => v },
+];
+
+/** The docker recorder's API listener under its compose service name (docker-compose.yml, profile "meet"). */
+export const DOCKER_RECORDER_URL = "http://meet-recorder:8788";
+
+/** RECORDER_BACKEND=docker means the recorder of the same compose project unless MEET_RECORDER_URL names another. */
+const withRecorderDefault = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
+  env.RECORDER_BACKEND === "docker" && !env.MEET_RECORDER_URL ? { ...env, MEET_RECORDER_URL: DOCKER_RECORDER_URL } : env;
+
+/** Fills each unset STORAGE_* from its R2_* alias; an explicit STORAGE_* wins. */
+function withStorageAliases(env: NodeJS.ProcessEnv): { env: NodeJS.ProcessEnv; deprecationWarnings: string[] } {
+  const resolved = { ...env };
+  const deprecationWarnings: string[] = [];
+  for (const { alias, name, toValue } of r2Aliases) {
+    const value = env[alias];
+    if (!value) continue;
+    deprecationWarnings.push(`${alias} is deprecated: use ${name}`);
+    if (!env[name]) resolved[name] = toValue(value);
+  }
+  return { env: resolved, deprecationWarnings };
+}
+
+/** Settings of the removed web pages, calendar, email and Discord slash commands; an old .env that still sets them boots and is told. */
+const REMOVED = [
+  "PUBLIC_BASE_URL",
+  "SESSION_SECRET",
+  "ALLOWED_EMAILS",
+  "MEET_LOGIN_MAIL_DAILY_CAP",
+  "MEET_BOT_EMAIL",
+  "CALENDAR_ICAL_URL",
+  "RESEND_API_KEY",
+  "EMAIL_FROM",
+  "DISCORD_CLIENT_ID",
+  "DISCORD_GUILD_ID",
+  "MINUTES_CHANNEL_NAME",
+  "FALLBACK_CHANNEL_NAME",
+] as const;
+
+const removedWarnings = (env: NodeJS.ProcessEnv): string[] =>
+  REMOVED.filter((name) => env[name]).map((name) => `${name} is no longer used and is ignored`);
 
 let cached: Config | undefined;
 
 /** Parses an environment; throws with every problem listed (never a secret value). */
 export function parseConfig(env: NodeJS.ProcessEnv): Config {
-  const parsed = schema.safeParse(env);
+  const { env: resolved, deprecationWarnings } = withStorageAliases(env);
+  const parsed = schema.safeParse(withRecorderDefault(resolved));
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `  ${i.path.join(".")}: ${i.message}`).join("\n");
     throw new Error(`Invalid environment configuration:\n${issues}`);
   }
-  return parsed.data;
+  return { ...parsed.data, deprecationWarnings: [...deprecationWarnings, ...removedWarnings(env)] };
 }
 
 export function config(): Config {
-  return (cached ??= parseConfig(process.env));
+  if (!cached) {
+    cached = parseConfig(process.env);
+    const log = logger("config");
+    for (const warning of cached.deprecationWarnings) log.warn(warning);
+  }
+  return cached;
 }
-
-/** The /meet page runs when Google Meet recording is configured and someone may sign in. */
-export const meetPageEnabled = (c: Config = config()): boolean =>
-  !!c.MEET_RECORDER_URL && c.ALLOWED_EMAILS.emails.length + c.ALLOWED_EMAILS.domains.length > 0;
 
 /** /api/v1 runs when at least one API key is configured. */
 export const apiEnabled = (c: Config = config()): boolean => c.API_KEYS.keys.length > 0;

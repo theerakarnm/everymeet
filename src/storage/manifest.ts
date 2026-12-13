@@ -2,10 +2,18 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync, exists
 import { join } from "node:path";
 import { config } from "../config.js";
 import type { EndReason } from "../meet/protocol.js";
+import type { RecordingOptions } from "../api/options.js";
+import type { UsageCounters } from "../pipeline/usage.js";
 import { keys } from "./keys.js";
 import { getText, putText } from "./r2.js";
 
 export type MeetingStatus = "recording" | "processing" | "done" | "failed";
+
+/**
+ * Why a recording ended: the Meet recorder's reasons, "recorder_lost" when the engine lost the recorder (or, on
+ * Discord, restarted mid-meeting), and for Discord "not_continued" (nobody answered the continue prompt) and "shutdown".
+ */
+export type EndCode = EndReason | "recorder_lost" | "not_continued" | "shutdown";
 
 /** A stretch of one speaker's audio, in samples on the shared meeting timeline. */
 export interface Utterance {
@@ -25,36 +33,44 @@ export interface Participant {
 /** What every recording has, whatever started it. */
 interface ManifestBase {
   id: string;
+  /** Epoch ms the start was asked for; startedAt later becomes the capture start. Absent on older recordings. */
+  requestedAt?: number;
   startedAt: number;
   endedAt?: number;
   endReason?: string;
+  /** Why it ended, for machines (the API); endReason is the text for people. */
+  endCode?: EndCode;
   /** Last time the recorder was alive; used as the end time after a crash. */
   heartbeatAt: number;
   status: MeetingStatus;
   recovered?: boolean;
   participants: Record<string, Participant>;
-  pin?: { salt: string; hash: string };
   outputs?: {
     mixed?: string;
     tracks?: Record<string, string>;
     transcript?: string;
     summaryFull?: string;
     summaryShort?: string;
-    postedMessageUrl?: string;
   };
   error?: string;
+  /** Absent on manifests written before usage was metered. */
+  usage?: UsageCounters;
 }
 
-/** A Discord voice channel recording; its minutes are posted in Discord. */
+/**
+ * A Discord voice channel recording; it reports by webhook. Manifests of older builds, started with /record, also
+ * hold commandChannelId and startedBy and have no api; nothing reads those fields and the API never shows them.
+ */
 export interface DiscordManifest extends ManifestBase {
   meet?: undefined;
+  /** Absent on recordings that older builds started with /record. */
+  api?: ApiOwner;
+  /** The start request's title. */
+  title?: string;
   guildId: string;
   guildName: string;
   voiceChannelId: string;
   voiceChannelName: string;
-  /** Text channel where /record was used (fallback output + continue prompts). */
-  commandChannelId: string;
-  startedBy: { id: string; name: string };
 }
 
 /** The API client and owner of a recording started over /api/v1. */
@@ -63,40 +79,36 @@ export interface ApiOwner {
   client: string;
   ownerId: string;
   metadata: Record<string, string>;
-  /** "email": the engine emails as for web starts; "webhook": no email at all. */
-  delivery: "email" | "webhook";
-  /** Where this recording's webhooks go; none when unset. */
+  /** Where this recording's webhooks go; recordings of older builds may have none. */
   webhookUrl?: string;
+  /** Absent on recordings of older builds; read through optionsOf(). */
+  options?: RecordingOptions;
 }
 
-/** Which Google Meet call is recorded, for whom, and who gets the minutes. */
+/**
+ * Which Google Meet call is recorded and for whom. Manifests of older builds also hold startedBy, recipients,
+ * api.delivery and a PIN hash; nothing reads them, and no answer or webhook may copy them.
+ */
 export interface MeetInfo {
   url: string;
   code: string;
-  /** The calendar event title, or "Google Meet <code>" for a start on the web page. */
+  /** The start request's title, or "Google Meet <code>". */
   title: string;
+  /** New recordings start only over the API; older builds also started them from the /meet page and calendar invitations. */
   trigger: "calendar" | "web" | "api";
-  /** Calendar organizer, web starter, or the API's delivery.starter; failure emails go here. Absent only for API recordings in webhook mode. */
-  startedBy?: string;
-  /** Who gets the minutes by email: lowercase, unique, includes startedBy when set, never the bot account. */
-  recipients: string[];
+  /** Absent on recordings of older builds that started from the /meet page or a calendar invitation. */
   api?: ApiOwner;
 }
 
-/** A Google Meet recording (one mixed track); its minutes are emailed unless it reports by webhook only. */
+/** A Google Meet recording (one mixed track); it reports by webhook. */
 export interface MeetManifest extends ManifestBase {
   meet: MeetInfo;
-  /** Why it ended, for machines (the API); endReason is the Thai text for people. */
-  endCode?: EndReason | "recorder_lost";
 }
-
-/** Who gets failure and consent emails: the starter, unless the recording reports by webhook only. */
-export const emailStarter = (m: MeetManifest): string | undefined => (m.meet.api?.delivery === "webhook" ? undefined : m.meet.startedBy);
 
 export type Manifest = DiscordManifest | MeetManifest;
 
-/** Shown on the playback page and in the transcript header. */
-export const meetingTitle = (m: Manifest): string => (m.meet ? m.meet.title : m.voiceChannelName);
+/** Who started a recording over the API; undefined for recordings started otherwise, which the API never shows. */
+export const apiOwnerOf = (m: Manifest): ApiOwner | undefined => (m.meet ? m.meet.api : m.api);
 
 export const meetingDir = (id: string) => join(config().DATA_DIR, "meetings", id);
 

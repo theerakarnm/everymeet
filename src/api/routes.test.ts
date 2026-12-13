@@ -1,17 +1,17 @@
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { fakeMeetRecorder, mockEmail, mockR2, r2 } from "../test/setup.js";
+import { fakeMeetRecorder, mockR2, r2 } from "../test/setup.js";
 
 mockR2();
-mockEmail();
 const worker = fakeMeetRecorder();
 process.env.TRUST_PROXY = "true";
+process.env.SOURCE_CODE_URL = "https://code.example.com/everymeet-fork";
 const { createApp } = await import("../web/server.js");
 const { MeetSession, activeMeets } = await import("../meet/session.js");
 const { keys } = await import("../storage/keys.js");
 const { newSessionId } = await import("../util/pin.js");
 
-const app = createApp({ startMeet: (meet) => MeetSession.start(meet, () => {}) });
+const app = createApp({ startMeet: (id, meet) => MeetSession.start(id, meet, () => {}) });
 const SERVICE = `Bearer ${"k".repeat(40)}`;
 const OPS = `Bearer ${"o".repeat(40)}`;
 const JKU = "https://meet.google.com/abc-defg-hij";
@@ -22,7 +22,7 @@ const api = (path: string, o: { body?: unknown; method?: string; auth?: string; 
     body: o.body === undefined ? undefined : JSON.stringify(o.body),
   });
 const start = (over: Record<string, unknown> = {}, auth = SERVICE) =>
-  api("/recordings", { auth, body: { meetUrl: JKU, ownerId: "team-1", metadata: { plan: "pro" }, delivery: { mode: "webhook" }, ...over } });
+  api("/recordings", { auth, body: { meetUrl: JKU, ownerId: "team-1", metadata: { plan: "pro" }, ...over } });
 
 afterEach(async () => {
   for (const s of activeMeets.values()) await s.shutdown();
@@ -41,6 +41,14 @@ test("without a valid API key the API answers 401 in JSON, and many bad keys fro
   assert.equal(limited.headers.get("retry-after"), "60");
 });
 
+test("GET /source answers without an API key with the license and SOURCE_CODE_URL, while other routes still need a key", async () => {
+  const res = await app.request("/api/v1/source");
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { license: "AGPL-3.0-only", sourceCodeUrl: "https://code.example.com/everymeet-fork" });
+  assert.equal(res.headers.get("x-content-type-options"), "nosniff", "under the security headers");
+  assert.equal((await api("/recordings?ownerId=team-1", { auth: "", ip: "10.9.2.1" })).status, 401);
+});
+
 test("a client starts a recording, reads it, and stops it; another client can neither see nor stop it", async () => {
   const res = await start();
   assert.equal(res.status, 201);
@@ -49,9 +57,15 @@ test("a client starts a recording, reads it, and stops it; another client can ne
   assert.equal(body.state, "starting");
   assert.equal(body.ownerId, "team-1");
   assert.deepEqual(body.metadata, { plan: "pro" });
-  assert.equal(body.delivery, "webhook");
+  assert.equal("delivery" in body, false);
   const s = activeMeets.get("abc-defg-hij")!;
-  assert.deepEqual(s.manifest.meet.api, { client: "service", ownerId: "team-1", metadata: { plan: "pro" }, delivery: "webhook", webhookUrl: "https://service.example.com/hooks/everymeet" });
+  assert.deepEqual(s.manifest.meet.api, {
+    client: "service",
+    ownerId: "team-1",
+    metadata: { plan: "pro" },
+    webhookUrl: "https://service.example.com/hooks/everymeet",
+    options: { language: "th", summaryLevel: "detailed", maxDurationMin: 240 },
+  });
   assert.equal(s.manifest.meet.trigger, "api");
   assert.ok(worker.recordings.has(body.id));
   assert.ok([...r2.keys()].some((k) => k.startsWith(keys.ownerPrefix("service", "team-1")) && k.endsWith(body.id)));
@@ -69,7 +83,10 @@ test("bad input is refused with a code: the body, the Meet link, and the webhook
   assert.deepEqual(await codeOf(await start({ ownerId: "has space" })), [400, "invalid_request"]);
   assert.deepEqual(await codeOf(await start({ ownerId: ".." })), [400, "invalid_request"]);
   assert.deepEqual(await codeOf(await start({ extra: 1 })), [400, "invalid_request"]);
+  assert.deepEqual(await codeOf(await start({ delivery: { mode: "webhook" } })), [400, "invalid_request"], "delivery was removed");
   assert.deepEqual(await codeOf(await start({ meetUrl: "https://zoom.us/j/1" })), [400, "invalid_meet_url"]);
+  const discord = { platform: "discord", guildId: "112233445566778899", channelId: "998877665544332211", meetUrl: undefined };
+  assert.deepEqual(await codeOf(await start(discord)), [400, "platform_unavailable"], "this engine runs no Discord bot");
   assert.deepEqual(await codeOf(await start({ webhookUrl: "https://evil.test/h" })), [400, "webhook_url_not_allowed"]);
   assert.deepEqual(await codeOf(await start({ webhookUrl: "http://other.example.com/h" })), [400, "webhook_url_not_allowed"]);
   const raw = await app.request("/api/v1/recordings", { method: "POST", headers: { authorization: SERVICE, "content-type": "application/json" }, body: "{not json" });
@@ -80,13 +97,55 @@ test("bad input is refused with a code: the body, the Meet link, and the webhook
   assert.equal(activeMeets.get("abc-defg-hij")!.manifest.meet.api!.webhookUrl, "https://other.example.com/h");
 });
 
-test("email delivery passes the starter and recipients through, and the global limits answer 409 and 503", async () => {
-  const res = await start({ delivery: { mode: "email", starter: "Ann@Example.com", recipients: ["bob@example.com"] } });
+test("per-recording language, summary level, summary instructions, consent message and duration limit are checked at the start, stored, and the limit reaches the recorder", async () => {
+  const codeOf = async (res: Response) => [res.status, (await res.json()).error.code];
+  for (const bad of [
+    { language: "xx" },
+    { language: "EN" },
+    { maxDurationMin: 0 },
+    { maxDurationMin: 241 },
+    { maxDurationMin: 1.5 },
+    { maxDurationMin: "30" },
+    { summaryInstructions: "a".repeat(2001) },
+    { summaryInstructions: "\u0007 " },
+    { summaryLevel: "short" },
+    { consentMessage: "x".repeat(501) },
+    { consentMessage: "" },
+    { consentMessage: "\n\t " },
+    { consentMessage: "\u3000\u00A0 " },
+    { consentMessage: "\u200B\u2060\uFEFF" },
+  ]) {
+    assert.deepEqual(await codeOf(await start(bad)), [400, "invalid_request"], JSON.stringify(bad));
+  }
+  assert.equal(activeMeets.size, 0, "nothing was started");
+  const res = await start({
+    language: "en",
+    summaryLevel: "basic",
+    maxDurationMin: 30,
+    summaryInstructions: "Focus on\u0000 budget items.\nList owners.",
+    consentMessage: " Recorded\nfor the minutes. ",
+  });
+  assert.equal(res.status, 201);
+  const body = await res.json();
+  assert.equal(JSON.stringify(body).includes("budget"), false, "the instructions are never in an answer");
+  assert.deepEqual(activeMeets.get("abc-defg-hij")!.manifest.meet.api!.options, {
+    language: "en",
+    summaryLevel: "basic",
+    summaryInstructions: "Focus on budget items.\nList owners.",
+    consentMessage: "Recorded for the minutes.",
+    maxDurationMin: 30,
+  });
+  const { job } = worker.recordings.get(body.id)!;
+  assert.equal(job.maxDurationMs, 30 * 60_000);
+  assert.equal(job.consentMessage, "Recorded for the minutes.", "the Meet chat notice is the start's own, on one line");
+  const bounds = { meetUrl: "https://meet.google.com/pqr-stuv-wxy", maxDurationMin: 240, summaryInstructions: "b".repeat(2000), consentMessage: ` ${"c".repeat(500)} ` };
+  assert.equal((await start(bounds)).status, 201, "the bounds themselves are allowed");
+});
+
+test("the global limits answer 409 and 503", async () => {
+  const res = await start();
   assert.equal(res.status, 201);
   const id = (await res.json()).id;
-  const meet = activeMeets.get("abc-defg-hij")!.manifest.meet;
-  assert.equal(meet.startedBy, "ann@example.com");
-  assert.deepEqual(meet.recipients, ["ann@example.com", "bob@example.com"]);
   const again = await (await start()).json();
   assert.deepEqual(again.error, { code: "already_recording", message: "This Google Meet call is already being recorded.", recordingId: id });
   assert.equal((await (await start({}, OPS)).json()).error.recordingId, undefined, "another client does not learn the id");
@@ -94,6 +153,21 @@ test("email delivery passes the starter and recipients through, and the global l
   const busy = await start({ meetUrl: "https://meet.google.com/xyz-abcd-efg" });
   assert.equal(busy.status, 503);
   assert.equal(busy.headers.get("retry-after"), "60");
+});
+
+test("a recorder with no free slot answers 503 busy with Retry-After, and the start leaves nothing behind", async () => {
+  worker.busy = true;
+  try {
+    const res = await start({ ownerId: "team-busy" });
+    assert.equal(res.status, 503);
+    assert.equal((await res.json()).error.code, "busy");
+    assert.equal(res.headers.get("retry-after"), "60");
+  } finally {
+    worker.busy = false;
+  }
+  assert.equal(activeMeets.size, 0);
+  assert.deepEqual([...r2.keys()].filter((k) => k.startsWith(keys.ownerPrefix("service", "team-busy"))), [], "the owner list entry is removed");
+  assert.match(worker.requests.at(-1)!, /^POST \/recordings\/[\w-]+\/stop$/, "a stop is still sent");
 });
 
 test("an owner's recordings are listed newest first, page by page, only for the client that started them", async () => {
@@ -104,7 +178,7 @@ test("an owner's recordings are listed newest first, page by page, only for the 
       id, startedAt, endedAt: startedAt + 60_000, heartbeatAt: startedAt + 60_000, status: "done", endCode: "alone",
       participants: { meet: { displayName: "เสียงรวมจาก Google Meet", utterances: [], segments: [0], uploaded: [0] } },
       pin: { salt: "s", hash: "h" },
-      meet: { url: JKU, code: "abc-defg-hij", title: "Weekly", trigger: "api", recipients: [], api: { client, ownerId: "team-2", metadata: {}, delivery: "webhook" } },
+      meet: { url: JKU, code: "abc-defg-hij", title: "Weekly", trigger: "api", api: { client, ownerId: "team-2", metadata: {} } },
     };
     r2.set(keys.manifest(id), Buffer.from(JSON.stringify(m)));
     r2.set(keys.ownerIndex(client, "team-2", startedAt, id), Buffer.alloc(0));
@@ -124,6 +198,6 @@ test("an owner's recordings are listed newest first, page by page, only for the 
   assert.equal(one.state, "done");
   assert.equal(one.durationSeconds, 60);
   assert.equal(one.summaryShort, "สรุปสั้น");
-  assert.equal(one.playbackUrl, `https://meet.example.com/m/${newer}`);
+  assert.equal("playbackUrl" in one, false);
   assert.equal((await api("/recordings?ownerId=")).status, 400);
 });

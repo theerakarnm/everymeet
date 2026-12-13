@@ -14,8 +14,8 @@ When you add, remove, or upgrade a dependency, run `npm run licenses`.
 ## Style
 
 Follow AGENTS.md: it describes the code style, the architecture, and the tests.
-Tests use fakes only and never call Discord, Google, Cloudflare, Resend, or OpenRouter.
-User-facing text on web pages and in emails is Thai.
+Tests use fakes only and never call Discord, Google, Cloudflare, OpenRouter, or a webhook receiver.
+User-facing text in Discord posts and the minutes is Thai.
 The repo is public, so code, tests, and docs use placeholders only (for example `example.com`), never real addresses, ids, tokens, or Meet codes.
 
 ## Commits

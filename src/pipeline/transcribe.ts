@@ -1,6 +1,8 @@
 import { closeSync, openSync, readSync } from "node:fs";
+import { z } from "zod";
 import { BYTES_PER_SAMPLE, SAMPLE_RATE, config } from "../config.js";
-import type { Manifest } from "../storage/manifest.js";
+import { optionsOf } from "../api/options.js";
+import { apiOwnerOf, type Manifest } from "../storage/manifest.js";
 import { pcmToWav } from "../util/wav.js";
 import { pLimit } from "../util/limit.js";
 import { hms, bangkokDateTime, durationTh } from "../util/time.js";
@@ -8,6 +10,7 @@ import { logger } from "../util/log.js";
 import { buildTurns, mergeLines, packChunks, toSessionSample, type Chunk, type Line } from "./plan.js";
 import { transcribe } from "./openrouter.js";
 import { totalSamples } from "./assemble.js";
+import type { UsageMeter } from "./usage.js";
 
 const log = logger("transcribe");
 const FAILED_MARK = "[ถอดเสียงช่วงนี้ไม่สำเร็จ]";
@@ -34,8 +37,9 @@ export interface TranscriptResult {
 }
 
 /** Transcribe every speaker's own track, then interleave by time into one transcript. */
-export async function transcribeMeeting(m: Manifest, rawTracks: Record<string, string>): Promise<TranscriptResult> {
+export async function transcribeMeeting(m: Manifest, rawTracks: Record<string, string>, meter: UsageMeter): Promise<TranscriptResult> {
   const limit = pLimit(config().TRANSCRIBE_CONCURRENCY);
+  const { language } = optionsOf(apiOwnerOf(m));
   const jobs: Promise<Line[]>[] = [];
   const models = new Set<string>();
   let failed = 0;
@@ -45,23 +49,24 @@ export async function transcribeMeeting(m: Manifest, rawTracks: Record<string, s
     const chunks = packChunks(buildTurns(m.participants[userId]!.utterances));
     total += chunks.length;
     for (const chunk of chunks) {
+      const last = chunk.pieces.at(-1)!;
+      const whole = { userId, start: chunk.pieces[0]!.sessionStart, end: last.sessionStart + last.length };
       jobs.push(
         limit(async () => {
           try {
-            const res = await transcribe(readChunkAudio(raw, chunk));
+            const res = await transcribe(readChunkAudio(raw, chunk), chunk.length / SAMPLE_RATE, meter, language);
             models.add(res.model);
             if (res.segments) {
-              return res.segments.map((s) => ({
-                userId,
-                start: toSessionSample(chunk, Math.round(s.start * SAMPLE_RATE)),
-                text: s.text,
-              }));
+              return res.segments.map((s) => {
+                const start = toSessionSample(chunk, Math.round(s.start * SAMPLE_RATE));
+                return { userId, start, end: Math.max(start, toSessionSample(chunk, Math.round(s.end * SAMPLE_RATE))), text: s.text };
+              });
             }
-            return [{ userId, start: chunk.pieces[0]!.sessionStart, text: res.text }];
+            return [{ ...whole, text: res.text }];
           } catch (err) {
             failed++;
             log.error(`chunk failed for ${userId} in ${m.id}`, err);
-            return [{ userId, start: chunk.pieces[0]!.sessionStart, text: FAILED_MARK }];
+            return [{ ...whole, text: FAILED_MARK }];
           }
         }),
       );
@@ -75,6 +80,26 @@ export async function transcribeMeeting(m: Manifest, rawTracks: Record<string, s
 
 export function speakerName(m: Manifest, userId: string): string {
   return m.participants[userId]?.displayName ?? userId;
+}
+
+/** One transcript line for programs (transcript.json); times in seconds from the start of capture. */
+export const transcriptEntrySchema = z.object({
+  start: z.number(),
+  end: z.number(),
+  /** Absent for Google Meet: its one mixed track cannot tell speakers apart. */
+  speaker: z.string().optional(),
+  text: z.string(),
+});
+export type TranscriptEntry = z.infer<typeof transcriptEntrySchema>;
+
+export function transcriptEntries(m: Manifest, lines: readonly Line[]): TranscriptEntry[] {
+  const seconds = (samples: number) => Number((samples / SAMPLE_RATE).toFixed(3));
+  return lines.map((l) => ({
+    start: seconds(l.start),
+    end: seconds(l.end),
+    ...(m.meet ? {} : { speaker: speakerName(m, l.userId) }),
+    text: l.text,
+  }));
 }
 
 export function formatTranscript(m: Manifest, lines: Line[]): string {

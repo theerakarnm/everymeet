@@ -4,10 +4,12 @@ import {
   ButtonBuilder,
   ButtonStyle,
   MessageFlags,
+  PermissionFlagsBits,
   type ButtonInteraction,
   type Client,
   type Guild,
   type Message,
+  type MessageCreateOptions,
   type VoiceBasedChannel,
 } from "discord.js";
 import {
@@ -18,9 +20,13 @@ import {
   type VoiceConnection,
 } from "@discordjs/voice";
 import OpusScript from "opusscript";
+import { emitWebhook } from "../api/events.js";
+import { optionsOf } from "../api/options.js";
+import { forgetOwnerIndex, writeOwnerIndex } from "../api/owner-index.js";
 import { config, SAMPLE_RATE, SEGMENT_SAMPLES } from "../config.js";
-import { meetingDir, saveEverywhere, saveLocal, type DiscordManifest, type Manifest } from "../storage/manifest.js";
-import { newSessionId } from "../util/pin.js";
+import type { RecordingState } from "../meet/protocol.js";
+import { emptyProcessingUsage, recordedPeople, type UsageCounters } from "../pipeline/usage.js";
+import { meetingDir, saveEverywhere, saveLocal, type ApiOwner, type DiscordManifest, type EndCode, type Manifest } from "../storage/manifest.js";
 import { logger } from "../util/log.js";
 import { TrackWriter, segmentPath } from "./track-writer.js";
 import { SegmentUploader } from "./segment-uploader.js";
@@ -37,9 +43,61 @@ export const activeSessions = new Map<string, MeetingSession>();
 
 type OnFinished = (manifest: Manifest) => void;
 
+/** The recording notice in the voice channel's chat (consent / PDPA); every recording posts it when the bot joins. */
+const DISCORD_NOTICE =
+  "🔴 บอทนี้กำลังบันทึกเสียงในห้องนี้เพื่อจัดทำบันทึกการประชุม (This voice channel is being recorded to write meeting minutes.)";
+const DISCORD_STOPPED = "⏹️ หยุดบันทึกเสียงแล้ว (Recording stopped.)";
+
+/** Nothing the bot posts may ping @everyone, a role or a user, whatever a start's consentMessage holds. */
+const NO_PINGS = { parse: [] } satisfies MessageCreateOptions["allowedMentions"];
+
+/** The join notice: the fixed line, the AGPL source offer, then the start's own message as an extra line. */
+function discordNotice(sourceCodeUrl: string, consentMessage?: string): string {
+  return [DISCORD_NOTICE, `Source code (AGPL-3.0): ${sourceCodeUrl}`, ...(consentMessage ? [consentMessage] : [])].join("\n");
+}
+
+/** Why an API start in Discord was refused; nothing joined. */
+export type DiscordRefusal = "already_recording" | "guild_not_found" | "channel_not_found" | "not_voice_channel" | "missing_permissions";
+
+export class DiscordRefused extends Error {
+  constructor(readonly reason: DiscordRefusal) {
+    super(`Discord start refused: ${reason}`);
+  }
+}
+
+/** The Discord client is not logged in (yet); a later start can work. */
+export class DiscordUnavailable extends Error {}
+
+/** What an API start of a Discord recording asks for; the ids were checked as snowflakes at the boundary. */
+export interface DiscordStart {
+  guildId: string;
+  channelId: string;
+  title?: string;
+  api: ApiOwner;
+}
+
+/** How the API starts a Discord recording under an id it chose (src/index.ts binds the client and processing). */
+export type StartDiscord = (id: string, start: DiscordStart) => Promise<MeetingSession>;
+
+/** Finds the guild and voice channel in the client's cache and joins it; throws DiscordRefused when it cannot. */
+export async function startDiscordRecording(client: Client, id: string, start: DiscordStart, onFinished: OnFinished): Promise<MeetingSession> {
+  if (!client.isReady()) throw new DiscordUnavailable("the Discord client is not connected yet");
+  const guild = client.guilds.cache.get(start.guildId);
+  if (!guild) throw new DiscordRefused("guild_not_found");
+  const channel = guild.channels.cache.get(start.channelId);
+  if (!channel) throw new DiscordRefused("channel_not_found");
+  if (!channel.isVoiceBased()) throw new DiscordRefused("not_voice_channel");
+  const me = guild.members.me;
+  if (!me || !channel.permissionsFor(me).has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect])) {
+    throw new DiscordRefused("missing_permissions");
+  }
+  return MeetingSession.start({ id, guild, channel, title: start.title, api: start.api, onFinished });
+}
+
 export class MeetingSession {
   readonly manifest: DiscordManifest;
   private connection!: VoiceConnection;
+  private readonly channel: VoiceBasedChannel;
   private readonly writers = new Map<string, TrackWriter>();
   private readonly uploader: SegmentUploader;
   private readonly startedAtMs: number;
@@ -48,25 +106,26 @@ export class MeetingSession {
   private promptTimeout?: NodeJS.Timeout;
   private promptMessage?: Message;
   private emptyTimer?: NodeJS.Timeout;
+  private maxTimer?: NodeJS.Timeout;
   private ending?: Promise<void>;
 
   private constructor(
-    private readonly client: Client,
+    id: string,
     private readonly guild: Guild,
     channel: VoiceBasedChannel,
-    commandChannelId: string,
-    startedBy: { id: string; name: string },
+    origin: { api: ApiOwner; title?: string },
     private readonly onFinished: OnFinished,
   ) {
     this.startedAtMs = Date.now();
+    this.channel = channel;
     this.manifest = {
-      id: newSessionId(),
+      id,
       guildId: guild.id,
       guildName: guild.name,
       voiceChannelId: channel.id,
       voiceChannelName: channel.name,
-      commandChannelId,
-      startedBy,
+      ...origin,
+      requestedAt: this.startedAtMs,
       startedAt: this.startedAtMs,
       heartbeatAt: this.startedAtMs,
       status: "recording",
@@ -75,40 +134,63 @@ export class MeetingSession {
     this.uploader = new SegmentUploader(this.manifest);
   }
 
-  static async start(opts: {
-    client: Client;
-    guild: Guild;
-    channel: VoiceBasedChannel;
-    commandChannelId: string;
-    startedBy: { id: string; name: string };
-    onFinished: OnFinished;
-  }): Promise<MeetingSession> {
-    const s = new MeetingSession(
-      opts.client,
-      opts.guild,
-      opts.channel,
-      opts.commandChannelId,
-      opts.startedBy,
-      opts.onFinished,
-    );
-    activeSessions.set(opts.guild.id, s);
+  /** Joins `channel` and records it. Throws DiscordRefused("already_recording") when the guild already records. */
+  static async start(opts: { id: string; guild: Guild; channel: VoiceBasedChannel; title?: string; api: ApiOwner; onFinished: OnFinished }): Promise<MeetingSession> {
+    const { id, guild, channel, onFinished, ...origin } = opts;
+    // Checked and reserved in one synchronous block, so two starts for one guild cannot both pass.
+    if (activeSessions.has(guild.id)) throw new DiscordRefused("already_recording");
+    const s = new MeetingSession(id, guild, channel, origin, onFinished);
+    activeSessions.set(guild.id, s);
+    let indexKey: string | undefined;
     try {
-      await s.join(opts.channel);
+      // Listed before the bot joins: a recording that the owner list misses would never show up in /usage.
+      indexKey = await writeOwnerIndex(origin.api.client, origin.api.ownerId, s.manifest);
+      await s.join(channel);
       await saveEverywhere(s.manifest);
     } catch (err) {
-      activeSessions.delete(opts.guild.id);
+      activeSessions.delete(guild.id);
       s.connection?.destroy();
+      if (indexKey) await forgetOwnerIndex(indexKey);
       throw err;
     }
+    emitWebhook(s.manifest, { type: "recording.started" });
+    await s.announce();
     s.tick = setInterval(() => s.onTick(), TICK_MS);
     s.schedulePrompt();
+    const { maxDurationMin } = optionsOf(s.manifest.api);
+    s.maxTimer = setTimeout(() => void s.end("max_duration", `reached the limit of ${maxDurationMin} minutes`), maxDurationMin * 60_000);
     s.checkEmpty();
-    log.info(`recording ${s.manifest.id} in #${opts.channel.name} (${opts.guild.name})`);
+    log.info(`recording ${s.manifest.id} in #${channel.name} (${guild.name})`);
     return s;
   }
 
   get id(): string {
     return this.manifest.id;
+  }
+
+  /** "ended" once it stops; the API then shows it as processing. */
+  get state(): RecordingState {
+    return this.ending ? "ended" : "recording";
+  }
+
+  get stopping(): boolean {
+    return this.ending !== undefined;
+  }
+
+  /** Stops over the API: answers at once, processing follows. */
+  async requestStop(reason: string): Promise<void> {
+    void this.end("stopped", reason);
+  }
+
+  /** Posts the join notice in the voice channel's chat; if that fails, the API caller must tell people. */
+  private async announce(): Promise<void> {
+    const content = discordNotice(config().SOURCE_CODE_URL, optionsOf(this.manifest.api).consentMessage);
+    try {
+      await this.channel.send({ content, allowedMentions: NO_PINGS });
+    } catch (err) {
+      log.warn(`could not post the recording notice for ${this.id}`, err);
+      emitWebhook(this.manifest, { type: "recording.notice_failed" });
+    }
   }
 
   /** Current position on the meeting timeline, in samples. */
@@ -136,7 +218,7 @@ export class MeetingSession {
           entersState(this.connection, VoiceConnectionStatus.Connecting, 5_000),
         ]);
       } catch {
-        void this.end("the bot was disconnected from the voice channel");
+        void this.end("removed", "the bot was disconnected from the voice channel");
       }
     });
     this.connection.on("error", (err) => log.error(`voice connection error ${this.id}`, err));
@@ -262,14 +344,14 @@ export class MeetingSession {
       `This meeting in **${this.manifest.voiceChannelName}** has been recording for ` +
       `${c.CONTINUE_PROMPT_AFTER_MIN} minutes. Continue recording? ` +
       `If nobody clicks within ${c.CONTINUE_PROMPT_TIMEOUT_MIN} minutes, I will end the recording.`;
+    // A prompt that cannot be posted counts as not answered: the recording never runs on because nobody saw it.
     try {
-      const channel = await this.client.channels.fetch(this.manifest.commandChannelId);
-      if (channel?.isSendable()) this.promptMessage = await channel.send({ content, components: [row] });
+      this.promptMessage = await this.channel.send({ content, components: [row], allowedMentions: NO_PINGS });
     } catch (err) {
-      log.warn("could not post continue prompt", err);
+      log.warn(`could not post the continue prompt for ${this.id}; it ends unless someone answers in time`, err);
     }
     this.promptTimeout = setTimeout(
-      () => void this.end(`nobody clicked "Continue recording" within ${c.CONTINUE_PROMPT_TIMEOUT_MIN} minutes`),
+      () => void this.end("not_continued", `nobody clicked "Continue recording" within ${c.CONTINUE_PROMPT_TIMEOUT_MIN} minutes`),
       c.CONTINUE_PROMPT_TIMEOUT_MIN * 60_000,
     );
   }
@@ -301,7 +383,7 @@ export class MeetingSession {
     } else if (!this.emptyTimer) {
       const min = config().EMPTY_CHANNEL_TIMEOUT_MIN;
       this.emptyTimer = setTimeout(
-        () => void this.end(`everyone left the channel for ${min} minutes`),
+        () => void this.end("alone", `everyone left the channel for ${min} minutes`),
         min * 60_000,
       );
     }
@@ -310,22 +392,24 @@ export class MeetingSession {
   // ---- stop -----------------------------------------------------------------
 
   /** Stop recording and hand the meeting to the processing pipeline. Safe to call more than once. */
-  end(reason: string): Promise<void> {
-    this.ending ??= this.doEnd(reason);
+  end(code: EndCode, reason: string): Promise<void> {
+    this.ending ??= this.doEnd(code, reason);
     return this.ending;
   }
 
   /** A Discord recording cannot outlive the process, so it ends now; recoverUnfinished() covers a hard kill. */
   shutdown(): Promise<void> {
-    return this.end("the bot is shutting down");
+    return this.end("shutdown", "the bot is shutting down");
   }
 
-  private async doEnd(reason: string): Promise<void> {
+  private async doEnd(code: EndCode, reason: string): Promise<void> {
     log.info(`ending ${this.id}: ${reason}`);
     clearInterval(this.tick);
     clearTimeout(this.promptTimer);
     clearTimeout(this.promptTimeout);
     clearTimeout(this.emptyTimer);
+    clearTimeout(this.maxTimer);
+    this.channel.send({ content: DISCORD_STOPPED, allowedMentions: NO_PINGS }).catch((err) => log.warn(`could not post the stop notice for ${this.id}`, err));
     if (this.promptMessage) {
       this.promptMessage.edit({ content: `Recording ended: ${reason}.`, components: [] }).catch(() => {});
     }
@@ -342,8 +426,14 @@ export class MeetingSession {
     activeSessions.delete(this.guild.id);
 
     const endSample = Math.max(this.nowSample(), ...[...this.writers.values()].map((w) => w.cursor));
-    this.manifest.endedAt = this.startedAtMs + Math.round((endSample * 1000) / SAMPLE_RATE);
-    this.manifest.endReason = reason;
+    const m = this.manifest;
+    m.endedAt = this.startedAtMs + Math.round((endSample * 1000) / SAMPLE_RATE);
+    m.endReason = reason;
+    m.endCode = code;
+    const usage: UsageCounters = (m.usage ??= emptyProcessingUsage());
+    usage.recordedSeconds = endSample / SAMPLE_RATE;
+    usage.participants = recordedPeople(m.participants);
+    usage.recorderSeconds = Math.round((Date.now() - (m.requestedAt ?? m.startedAt)) / 1000);
 
     // Close every open segment; the last one is cut to the meeting length.
     for (const [userId, writer] of this.writers) {
@@ -355,14 +445,15 @@ export class MeetingSession {
     }
     await this.uploader.drain();
 
-    this.manifest.status = "processing";
+    m.status = "processing";
     try {
-      await saveEverywhere(this.manifest);
+      await saveEverywhere(m);
     } catch (err) {
       log.error("could not upload manifest, continuing with local copy", err);
-      saveLocal(this.manifest);
+      saveLocal(m);
     }
-    this.onFinished(this.manifest);
+    emitWebhook(m, { type: "recording.ended" });
+    this.onFinished(m);
   }
 }
 

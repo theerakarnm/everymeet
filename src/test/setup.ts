@@ -1,12 +1,11 @@
 /**
- * Shared test setup: environment, an in-memory R2, and a scripted OpenRouter.
+ * Shared test setup: environment, an in-memory R2, a scripted OpenRouter, and fake webhook and recorder endpoints.
  * Nothing in the tests talks to Discord, Cloudflare or OpenRouter.
  */
 import { mock } from "node:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Email } from "../email/send.js";
 import type { RecordingJob, RecordingStatus } from "../meet/protocol.js";
 
 export const dataDir = mkdtempSync(join(tmpdir(), "meeting-bot-test-"));
@@ -17,23 +16,15 @@ writeFileSync(join(dataDir, "meet-auth.json"), FAKE_MEET_AUTH);
 
 Object.assign(process.env, {
   DISCORD_TOKEN: "x",
-  DISCORD_CLIENT_ID: "x",
-  R2_ACCOUNT_ID: "x",
-  R2_ACCESS_KEY_ID: "x",
-  R2_SECRET_ACCESS_KEY: "x",
-  R2_BUCKET: "x",
+  STORAGE_ENDPOINT: "https://storage.example.com",
+  STORAGE_BUCKET: "mock-bucket",
+  STORAGE_ACCESS_KEY_ID: "mock-access-key-id",
+  STORAGE_SECRET_ACCESS_KEY: "mock-secret-access-key",
   OPENROUTER_API_KEY: "x",
-  PUBLIC_BASE_URL: "https://meet.example.com",
-  SESSION_SECRET: "s".repeat(40),
   DATA_DIR: dataDir,
   MEET_RECORDER_URL: "https://meet-recorder.example.com",
   MEET_RECORDER_TOKEN: "m".repeat(40),
   MEET_AUTH_STATE_FILE: join(dataDir, "meet-auth.json"),
-  ALLOWED_EMAILS: "@example.com, @planthia.test",
-  MEET_BOT_EMAIL: "bot@example.com",
-  CALENDAR_ICAL_URL: "https://calendar.example.com/calendar/ical/bot/private-secret/basic.ics",
-  RESEND_API_KEY: `re_${"e".repeat(40)}`,
-  EMAIL_FROM: "minutes@example.com",
   API_KEYS: `service:${"k".repeat(40)},ops:${"o".repeat(40)}`,
   // The example secret of the Standard Webhooks specification: a public test value.
   WEBHOOK_SECRET: "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw",
@@ -45,46 +36,49 @@ Object.assign(process.env, {
 export const r2 = new Map<string, Buffer>();
 export const r2Text = (key: string) => r2.get(key)?.toString("utf8");
 
+/** One page of the in-memory bucket in key order; the cursor is the index of the next key. */
+function listPage(prefix: string, limit: number, cursor?: string) {
+  const all = [...r2.keys()].filter((k) => k.startsWith(prefix)).sort();
+  const from = cursor ? Number(cursor) : 0;
+  const next = from + limit;
+  const objects = all.slice(from, next).map((key) => ({ key, size: r2.get(key)!.length }));
+  return { objects, cursor: next < all.length ? String(next) : undefined };
+}
+
 /** Replaces the R2 client with an in-memory bucket. Call before importing code that uses it. */
-export function mockR2(opts: { failPuts?: () => boolean } = {}): void {
+export function mockR2(opts: { failPuts?: (key: string) => boolean; failLists?: () => boolean; failDeletes?: (key: string) => boolean } = {}): void {
   const put = (key: string, body: Buffer) => {
-    if (opts.failPuts?.()) throw new Error("R2 unavailable");
+    if (opts.failPuts?.(key)) throw new Error("R2 unavailable");
     r2.set(key, body);
   };
   mock.module(new URL("../storage/r2.js", import.meta.url).href, {
     namedExports: {
       putFile: async (key: string, path: string) => put(key, readFileSync(path)),
       putText: async (key: string, body: string) => put(key, Buffer.from(body, "utf8")),
+      putTextIfAbsent: async (key: string, body: string) => {
+        if (r2.has(key)) return false;
+        put(key, Buffer.from(body, "utf8"));
+        return true;
+      },
       getText: async (key: string) => r2Text(key),
+      deleteObject: async (key: string) => {
+        if (opts.failDeletes?.(key)) throw new Error("R2 unavailable");
+        r2.delete(key);
+      },
       downloadTo: async (key: string, path: string) => {
         const body = r2.get(key);
         if (!body) throw new Error(`NoSuchKey ${key}`);
         writeFileSync(path, body);
       },
-      presign: async (key: string) => `https://r2.example.com/${key}?X-Amz-Signature=test`,
+      presign: async (key: string, _name?: string, seconds = 600) => `https://r2.example.com/${key}?X-Amz-Expires=${seconds}&X-Amz-Signature=test`,
       listKeys: async (prefix: string, limit: number, cursor?: string) => {
-        const all = [...r2.keys()].filter((k) => k.startsWith(prefix)).sort();
-        const from = cursor ? Number(cursor) : 0;
-        const next = from + limit;
-        return { keys: all.slice(from, next), cursor: next < all.length ? String(next) : undefined };
+        if (opts.failLists?.()) throw new Error("R2 unavailable");
+        const page = listPage(prefix, limit, cursor);
+        return { keys: page.objects.map((o) => o.key), cursor: page.cursor };
       },
-    },
-  });
-}
-
-/** Emails "sent" through the fake sender, oldest first. */
-export const sentEmails: Email[] = [];
-
-/**
- * Replaces the Resend email sender. Call before importing code that sends email.
- * `fail` makes sends to matching addresses throw like a refused send.
- */
-export function mockEmail(opts: { fail?: (to: string) => boolean } = {}): void {
-  mock.module(new URL("../email/send.js", import.meta.url).href, {
-    namedExports: {
-      sendEmail: async (e: Email) => {
-        if (opts.fail?.(e.to)) throw new Error(`email to ${e.to} failed: HTTP 400 validation_error: Invalid \`to\` field.`);
-        sentEmails.push(e);
+      listObjects: async (prefix: string, limit: number, cursor?: string) => {
+        if (opts.failLists?.()) throw new Error("R2 unavailable");
+        return listPage(prefix, limit, cursor);
       },
     },
   });
@@ -159,6 +153,8 @@ export function fakeMeetRecorder() {
     requests: [] as string[],
     down: false,
     failStart: false,
+    /** Answers a start with 429, as the docker recorder does when its own cap is reached. */
+    busy: false,
   };
   globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
     if (fake.down) throw new TypeError("fetch failed");
@@ -168,6 +164,7 @@ export function fakeMeetRecorder() {
     const rec = fake.recordings.get(id!);
     if (init.method === "POST" && action === undefined) {
       if (fake.failStart) return new Response("no container instance available", { status: 500 });
+      if (fake.busy) return new Response("busy", { status: 429 });
       fake.recordings.set(id!, { job: JSON.parse(String(init.body)), status: { state: "starting", segments: [] }, stopped: false });
       return new Response(null, { status: 202 });
     }

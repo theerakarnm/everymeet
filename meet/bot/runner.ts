@@ -1,12 +1,14 @@
 /**
- * Container entry for one Google Meet recording. Reads the RecordingJob from stdin, joins the call,
- * records it, and reports to its Durable Object through http://meet-recorder.internal.
+ * Container entry for one Google Meet recording. Reads the RecordingJob, joins the call, records it, and
+ * reports to its recorder: on Cloudflare the job is on stdin and reports go to http://meet-recorder.internal,
+ * on the docker recorder both go over CALLBACK_BASE_URL (callback.ts).
  */
 import type { EndReason, RecordingEnd, RecordingJob } from "../../src/meet/protocol.js";
-import { sendEvent, uploadDebug } from "./callback.js";
+import { callbackTarget, fetchJob, sendEvent, uploadDebug } from "./callback.js";
 import { startCapture } from "./capture.js";
 import { sleep } from "./human.js";
-import { CONSENT_MESSAGE, MeetPage } from "./meet-page.js";
+import { consentNotices } from "./consent.js";
+import { MeetPage } from "./meet-page.js";
 import { nextEnd, type CallObservation, type RuleState } from "./rules.js";
 
 const GUEST_NAME = "Meeting Minutes Bot";
@@ -36,7 +38,7 @@ async function attend(page: MeetPage, job: RecordingJob): Promise<RecordingEnd> 
   if (admission !== "admitted") return { reason: admission, leftCleanly: true };
 
   // The notice goes up before the first sample is recorded (consent / PDPA).
-  const consentPosted = await page.postChat(CONSENT_MESSAGE);
+  const consentPosted = await page.postChat(consentNotices(job));
   const capture = startCapture(SEGMENT_DIR, job);
   stopRequested ||= (await sendEvent({ type: "recording", captureStartedAt: capture.startedAt, consentPosted })).stop;
 
@@ -66,7 +68,7 @@ async function attend(page: MeetPage, job: RecordingJob): Promise<RecordingEnd> 
 }
 
 async function main(): Promise<void> {
-  const job = JSON.parse(await readStdin()) as RecordingJob;
+  const job = JSON.parse(callbackTarget(process.env).jobOverHttp ? await fetchJob() : await readStdin()) as RecordingJob;
   process.once("SIGTERM", () => {
     stopRequested = true;
   });

@@ -35,6 +35,18 @@ export interface RecordingJob {
   admitTimeoutMs: number;
   aloneTimeoutMs: number;
   maxDurationMs: number;
+  /** Posted in the Meet chat as an extra line after the default Thai/English notice; one line of at most CONSENT_MESSAGE_MAX characters. */
+  consentMessage?: string;
+}
+
+export const CONSENT_MESSAGE_MAX = 500;
+
+/** A character that shows in a chat: not whitespace, not a control or format character such as a zero-width space. */
+export const VISIBLE_TEXT = /[^\s\p{Cc}\p{Cf}]/u;
+
+/** A consent message the recorder accepts: one line of visible text; the API already turns line breaks into spaces. */
+export function isConsentMessage(s: unknown): s is string {
+  return typeof s === "string" && s.length <= CONSENT_MESSAGE_MAX && VISIBLE_TEXT.test(s) && !/[\u0000-\u001F\u007F]/.test(s);
 }
 
 export interface SegmentInfo {
@@ -57,6 +69,8 @@ export interface RecordingStatus {
   /** Segments stored in R2, sorted by index. */
   segments: SegmentInfo[];
   end?: RecordingEnd;
+  /** Most people in the call at once besides the recorder bot; absent until a count was read, and from older recorders. */
+  participants?: number;
 }
 
 /** Reports the container sends to its Durable Object. */

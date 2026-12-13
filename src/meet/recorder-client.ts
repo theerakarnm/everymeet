@@ -1,7 +1,7 @@
 import { config } from "../config.js";
 import type { RecordingJob, RecordingStatus } from "./protocol.js";
 
-/** HTTPS client for the meet-recorder Worker (meet/worker). */
+/** HTTP client for the Meet recorder: the Worker (meet/worker) or the docker recorder (meet/docker). */
 
 async function call(method: "GET" | "POST", path: string, body?: unknown): Promise<Response> {
   const c = config();
@@ -17,13 +17,18 @@ async function call(method: "GET" | "POST", path: string, body?: unknown): Promi
   });
 }
 
+/** The recorder host has no free slot (the docker recorder's own cap); nothing was started. */
+export class RecorderBusy extends Error {}
+
 async function check(res: Response, what: string): Promise<void> {
   if (!res.ok) throw new Error(`${what} failed: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
 }
 
 export const recorder = {
   async start(id: string, job: RecordingJob): Promise<void> {
-    await check(await call("POST", `/recordings/${id}`, job), "starting the Google Meet recorder");
+    const res = await call("POST", `/recordings/${id}`, job);
+    if (res.status === 429) throw new RecorderBusy("the Google Meet recorder has no free slot");
+    await check(res, "starting the Google Meet recorder");
   },
   async status(id: string): Promise<RecordingStatus | undefined> {
     const res = await call("GET", `/recordings/${id}`);
