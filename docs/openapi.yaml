@@ -380,7 +380,7 @@ components:
           type: string
           minLength: 1
           maxLength: 500
-          description: Replaces the Meet chat notice; on Discord an extra line after the fixed notice. Trimmed first; text with nothing visible is refused.
+          description: Posted in the Meet chat after the default Thai/English notice, which is never replaced; on Discord an extra line after the fixed notice. Trimmed first; text with nothing visible is refused.
         maxDurationMin:
           type: integer
           minimum: 1

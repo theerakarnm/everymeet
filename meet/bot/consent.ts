@@ -1,6 +1,6 @@
 import type { RecordingJob } from "../../src/meet/protocol.js";
 
-/** Posted in the Meet chat right after the bot is let in (consent / PDPA), unless the start asked for its own text. */
+/** Always posted first in the Meet chat right after the bot is let in (consent / PDPA); a start's own text never replaces it. */
 export const CONSENT_MESSAGE =
   "🔴 บอทนี้กำลังบันทึกเสียงการประชุมเพื่อจัดทำบันทึกการประชุม (This call is being recorded to write meeting minutes.)";
 
@@ -10,8 +10,13 @@ export interface ConsentNotice {
   probe: string;
 }
 
-/** The start's own notice is looked for as a whole; the default by its English part, which Meet shows unchanged. */
-export function consentNotice(job: Pick<RecordingJob, "consentMessage">): ConsentNotice {
-  if (job.consentMessage) return { text: job.consentMessage, probe: job.consentMessage };
-  return { text: CONSENT_MESSAGE, probe: "This call is being recorded" };
+/** The default is looked for by its English part, which Meet shows unchanged. */
+const DEFAULT_NOTICE: ConsentNotice = { text: CONSENT_MESSAGE, probe: "This call is being recorded" };
+
+/** The default notice, then the start's own text as an extra line unless the default already shows it. */
+export function consentNotices(job: Pick<RecordingJob, "consentMessage">): ConsentNotice[] {
+  const custom = job.consentMessage?.trim();
+  // The default would satisfy this probe, so a second post adds nothing.
+  if (!custom || DEFAULT_NOTICE.text.includes(custom)) return [DEFAULT_NOTICE];
+  return [DEFAULT_NOTICE, { text: custom, probe: custom }];
 }

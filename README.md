@@ -87,7 +87,7 @@ R2 holds about 29 MB of mixed audio per meeting hour, plus the per-speaker track
 ### Consent and PDPA
 
 Whoever runs the engine is the one recording people, and is responsible for their consent and for how long the recordings are kept.
-The engine announces every recording (Discord: a Thai/English message in the voice channel's chat; Google Meet: a Thai/English message in the Meet chat, or the start's own `consentMessage`), and keeping that notice is your duty.
+The engine announces every recording (Discord: a Thai/English message in the voice channel's chat; Google Meet: a Thai/English message in the Meet chat, then the start's `consentMessage` as an extra line), and keeping that notice is your duty.
 Decide a retention period and set an R2 lifecycle rule for it (see Cloudflare R2 below).
 
 ### Upgrading from older builds
@@ -182,7 +182,7 @@ The engine reports by signed webhooks (`recording.started`, `recording.notice_fa
 At most `MAX_CONCURRENT_RECORDINGS` Meet recordings run at once (default 2) and only one per Meet call; a further start is refused with `409` or `503`.
 The recorder runs on Cloudflare Containers (`meet/`): a Worker, one Durable Object per recording, and a Playwright Chromium container (standard-2, about $0.08 per recording hour).
 It can also run on your own host instead (see Self-hosted Meet recorder below).
-The only recording notice is the message the bot posts in the Meet chat: a Thai/English default, or the start's own `consentMessage`.
+The only recording notice is the message the bot posts in the Meet chat: the Thai/English default, followed by the start's `consentMessage` as an extra line when there is one.
 If it cannot post it, the engine sends `recording.notice_failed`, and the API caller must tell the participants; that is why a start without a webhook URL is refused.
 The audio is one mixed track, so the transcript has no speaker names and there are no per-speaker files.
 The bot waits up to 15 minutes to be let in and then up to 15 minutes for someone else to join.
